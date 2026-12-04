@@ -1,5 +1,5 @@
--- MobileAssistV5.lua
--- Roblox Luau: compact responsive UI; targeting caches are reused between frames.
+-- MobileAssistV6.lua
+-- Roblox Luau: reference-style sidebar UI with bounded camera aiming.
 -- Client-only controls. No weapon remotes or server-side rewards are modified.
 local Players = game:GetService("Players")
 local Run = game:GetService("RunService")
@@ -16,13 +16,14 @@ local defaults = {
     healthBar=false, healthText=false, tracer=false, skeleton=false,
     skeletonColor=1, tracerColor=1, boxColor=1, fovColor=1,
     rainbowSkeleton=false, rainbowTracer=false, rainbowBox=false,
-    rainbowSpeed=12, espDistance=2500, showFov=true, fov=130,
+    rainbowSpeed=8, espDistance=800, showFov=true, fov=100,
     aim=false, useFov=true, wallCheck=true, teamCheck=true,
-    instant=false, smooth=85, aimDistance=600, aimPart=1,
-    sticky=true, lockGrace=150, priority=1, showTarget=true,
+    instant=false, smooth=90, aimDistance=350, aimPart=1,
+    sticky=true, lockGrace=100, priority=1, showTarget=true,
+    turnRate=70, deadZone=2,
     prediction=false, leadMs=100,
-    targetMode=1, manual=false, floatingAim=true, profile=3,
-    uiSize=1, showHelp=false, showDiagnostics=false,
+    targetMode=1, manual=false, floatingAim=true, profile=2,
+    uiSize=2, showHelp=false, showDiagnostics=false,
     showAllies=false, allyColor=3, espTextSize=14, lineWidth=2,
     espTransparency=72, performance=true, visualFps=20,
     speed=false, walkSpeed=50, noclip=false, fly=false, flySpeed=60,
@@ -42,17 +43,18 @@ local limits = {
     targetMode={1,3}, profile={1,3}, allyColor={1,6},
     espTextSize={12,24}, lineWidth={1,4}, espTransparency={0,100}, visualFps={10,60},
     uiSize={1,3},
+    turnRate={20,360}, deadZone={0,12},
 }
 local palette = {
-    {"Rose",Color3.fromRGB(255,45,145)},
-    {"Bleu",Color3.fromRGB(60,160,255)},
-    {"Vert",Color3.fromRGB(75,230,145)},
-    {"Rouge",Color3.fromRGB(255,80,85)},
-    {"Violet",Color3.fromRGB(180,100,255)},
-    {"Blanc",Color3.fromRGB(240,240,250)},
+    {"Pink",Color3.fromRGB(255,45,145)},
+    {"Blue",Color3.fromRGB(60,160,255)},
+    {"Green",Color3.fromRGB(75,230,145)},
+    {"Red",Color3.fromRGB(255,80,85)},
+    {"Purple",Color3.fromRGB(180,100,255)},
+    {"White",Color3.fromRGB(240,240,250)},
 }
-local accent=Color3.fromRGB(236,94,153)
-local activeFill=Color3.fromRGB(68,33,51)
+local accent=Color3.fromRGB(255,45,145)
+local activeFill=Color3.fromRGB(190,22,101)
 local white=Color3.fromRGB(236,240,246)
 local muted=Color3.fromRGB(158,167,184)
 local connections, refreshers, records = {}, {}, {}
@@ -138,11 +140,25 @@ corner(fov,10000)
 local fovStroke=make("UIStroke",{Color=accent,Thickness=1},fov)
 local window=make("Frame",{
     Size=UDim2.fromOffset(900,540),AnchorPoint=Vector2.new(.5,.5),
-    Position=UDim2.fromScale(.5,.5),BackgroundColor3=Color3.fromRGB(17,19,25),
-    BorderSizePixel=0,Active=true,ZIndex=20,
+    Position=UDim2.fromScale(.5,.5),BackgroundColor3=Color3.fromRGB(10,6,14),
+    BorderSizePixel=0,Active=true,ZIndex=20,ClipsDescendants=true,
 },gui)
 corner(window,12)
-make("UIStroke",{Color=Color3.fromRGB(53,58,72),Thickness=1},window)
+make("UIStroke",{Color=accent,Thickness=2},window)
+-- Static, procedural pink clouds: no remote images or per-frame animation required.
+do
+    local backdrop=make("Frame",{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,ClipsDescendants=true},window)
+    for i=1,18 do
+        local cloud=make("Frame",{
+            AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5+.48*math.sin(i*2.7),.5+.48*math.cos(i*1.9)),
+            Size=UDim2.fromScale(.24+(i%3)*.10,.35+(i%4)*.1),
+            BackgroundColor3=i%2==0 and accent or Color3.fromRGB(135,0,85),
+            BackgroundTransparency=.3+(i%3)*.12,BorderSizePixel=0,Rotation=i*31,
+        },backdrop)
+        corner(cloud,1000)
+        make("UIGradient",{Rotation=i*47,Transparency=NumberSequence.new(.35,1)},cloud)
+    end
+end
 local uiWidth,uiHeight=900,540
 local safeTop=84
 local lastViewport=nil
@@ -153,34 +169,34 @@ local diagnosticBox=nil
 local toast=nil
 local toastUntil=0
 local labels={
-    ["ESP Enabled"]="Activer les visuels", ["Highlight"]="Surbrillance",
-    ["Box"]="Cadre",["Name"]="Pseudo",["Health Bar"]="Barre de vie",
-    ["Health Text"]="Points de vie",["Tracer"]="Ligne vers le joueur",["Skeleton"]="Squelette",
-    ["Couleur Skeleton"]="Couleur du squelette",["Rainbow Skeleton"]="Squelette multicolore",
-    ["Vitesse rainbow"]="Vitesse des couleurs",["Couleur Tracer"]="Couleur des lignes",
-    ["Couleur Box"]="Couleur des cadres",["Rainbow Tracer"]="Lignes multicolores",
-    ["Rainbow Box"]="Cadres multicolores",["ESP Distance"]="Portée des visuels",
-    ["Show FOV"]="Afficher le cercle de visée",["FOV Size (rayon pixels)"]="Rayon du cercle (px)",
-    ["FOV Color"]="Couleur du cercle",["Aimbot camera"]="Activer la visée",
-    ["Use FOV"]="Limiter au cercle",["Wall Check"]="Vérifier les obstacles",
-    ["Team Check"]="Ignorer les alliés",["Instant"]="Visée instantanée",
-    ["Smooth (100 = plus lent)"]="Lissage (100 = plus lent)",["Max Distance"]="Portée de visée",
-    ["Aim Part"]="Partie visée",["Conserver la cible (Sticky Lock)"]="Conserver la cible",
-    ["Tolerance perte de cible (ms)"]="Délai de récupération (ms)",
-    ["Priorite de cible"]="Priorité de cible",["Afficher cible verrouillee"]="Afficher la cible",
-    ["Avance de visee (ms)"]="Anticipation (ms)",
-    ["Lock NPC (camera uniquement)"]="Viser aussi les PNJ",["Zone sol (repere local)"]="Afficher la zone au sol",
-    ["Speed Boost"]="Modifier la vitesse",["WalkSpeed"]="Vitesse de marche",
-    ["Noclip"]="Traverser les obstacles",["Fly (camera + joystick)"]="Vol du personnage",
-    ["FlySpeed"]="Vitesse de vol",["Vehicle Fly"]="Vol du véhicule",
-    ["Vehicle Fly Speed"]="Vitesse du véhicule",["Skin Void (vue locale)"]="Apparence noire (locale)",
-    ["Rainbow Outfit (vue locale)"]="Apparence multicolore (locale)",
-    ["Outfit Rainbow Speed"]="Vitesse des couleurs",
-    ["Masquer accessoires 3D (local)"]="Masquer les accessoires (local)",
-    ["SAUVEGARDER CONFIG"]="Enregistrer les réglages",["CHARGER CONFIG"]="Charger les réglages",
-    ["REINITIALISER CONFIG"]="Réinitialiser tous les réglages",
-    ["SUPPRIMER CONFIG FICHIER"]="Supprimer la sauvegarde",
-    ["FERMER ET TOUT RESTAURER"]="Fermer et restaurer",
+    ["ESP Enabled"]="ESP Enabled", ["Highlight"]="Highlight",
+    ["Box"]="Box",["Name"]="Name",["Health Bar"]="Health Bar",
+    ["Health Text"]="Health Text",["Tracer"]="Tracer",["Skeleton"]="Skeleton",
+    ["Couleur Skeleton"]="Skeleton Color",["Rainbow Skeleton"]="Rainbow Skeleton",
+    ["Vitesse rainbow"]="Rainbow Speed",["Couleur Tracer"]="Tracer Color",
+    ["Couleur Box"]="Box Color",["Rainbow Tracer"]="Rainbow Tracer",
+    ["Rainbow Box"]="Rainbow Box",["ESP Distance"]="ESP Distance",
+    ["Show FOV"]="Show FOV",["FOV Size (rayon pixels)"]="FOV Size",
+    ["FOV Color"]="FOV Color",["Aimbot camera"]="Aimbot",
+    ["Use FOV"]="Use FOV",["Wall Check"]="Wall Check",
+    ["Team Check"]="Team Check",["Instant"]="Instant",
+    ["Smooth (100 = plus lent)"]="Smoothness",["Max Distance"]="Max Distance",
+    ["Aim Part"]="Aim Part",["Conserver la cible (Sticky Lock)"]="Sticky Lock",
+    ["Tolerance perte de cible (ms)"]="Lost Target Grace (ms)",
+    ["Priorite de cible"]="Target Priority",["Afficher cible verrouillee"]="Show Target",
+    ["Avance de visee (ms)"]="Prediction Lead (ms)",
+    ["Lock NPC (camera uniquement)"]="Include NPC Targets",["Zone sol (repere local)"]="Show Ground Zone",
+    ["Speed Boost"]="Speed Boost",["WalkSpeed"]="WalkSpeed",
+    ["Noclip"]="Noclip",["Fly (camera + joystick)"]="Fly (Camera + Joystick)",
+    ["FlySpeed"]="FlySpeed",["Vehicle Fly"]="Vehicle Fly",
+    ["Vehicle Fly Speed"]="Vehicle Fly Speed",["Skin Void (vue locale)"]="Void Skin (Local)",
+    ["Rainbow Outfit (vue locale)"]="Rainbow Skin (Local)",
+    ["Outfit Rainbow Speed"]="Rainbow Speed",
+    ["Masquer accessoires 3D (local)"]="Hide Accessories (Local)",
+    ["SAUVEGARDER CONFIG"]="Save Config",["CHARGER CONFIG"]="Load Config",
+    ["REINITIALISER CONFIG"]="Reset All Settings",
+    ["SUPPRIMER CONFIG FICHIER"]="Delete Saved Config",
+    ["FERMER ET TOUT RESTAURER"]="Unload and Restore",
 }
 local function translate(label) return labels[label] or label end
 local function text(parent,label,pos,size,fontSize,color)
@@ -190,12 +206,12 @@ local function text(parent,label,pos,size,fontSize,color)
         TextSize=fontSize or 14,TextXAlignment=Enum.TextXAlignment.Left,
     },parent)
 end
-local title=text(window,"ASSIST",UDim2.fromOffset(18,8),
+local title=text(window,"ASSIST / GUILD WARS",UDim2.fromOffset(18,8),
     UDim2.fromOffset(240,26),18)
 title.Font=Enum.Font.GothamBold
-local subtitle=text(window,"V5  /  "..me.DisplayName,UDim2.fromOffset(18,34),
+local subtitle=text(window,"V6  /  "..me.DisplayName,UDim2.fromOffset(18,34),
     UDim2.fromOffset(240,18),12,muted)
-local status=text(window,"Effets et contrôles locaux",UDim2.fromOffset(190,508),
+local status=text(window,"Client controls ready",UDim2.fromOffset(190,508),
     UDim2.fromOffset(690,24),12,muted)
 local function updateDiagnostics()
     if diagnosticBox then diagnosticBox.Text=table.concat(diagnostics,"\n\n") end
@@ -208,7 +224,7 @@ local function notify(message)
     if toast then toast.Text=message; toast.Visible=true; toastUntil=os.clock()+4 end
 end
 reportError=function(err)
-    notify("Erreur : "..tostring(err))
+    notify("Error: "..tostring(err))
     warn("MobileAssist : "..tostring(err))
 end
 local function button(parent,label,pos,size,color)
@@ -230,7 +246,7 @@ toast=text(gui,"",UDim2.new(.5,0,1,-85),UDim2.new(1,-32,0,65),16)
 toast.AnchorPoint=Vector2.new(.5,0); toast.TextXAlignment=Enum.TextXAlignment.Center
 toast.BackgroundColor3=Color3.fromRGB(32,23,37); toast.BackgroundTransparency=.05
 toast.ZIndex=100; toast.Visible=false; corner(toast,10)
-local floating=button(gui,"Visée : arrêt",UDim2.new(1,-156,0,90),UDim2.fromOffset(144,48))
+local floating=button(gui,"Aim: OFF",UDim2.new(1,-156,0,90),UDim2.fromOffset(144,48))
 floating.ZIndex=40
 local modal=make("Frame",{Size=UDim2.fromScale(1,1),BackgroundColor3=Color3.new(0,0,0),
     BackgroundTransparency=.3,Visible=false,Active=true,ZIndex=150},gui)
@@ -239,8 +255,8 @@ local dialog=make("Frame",{AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromSca
 make("UISizeConstraint",{MaxSize=Vector2.new(480,210)},dialog)
 corner(dialog,12)
 local prompt=text(dialog,"",UDim2.fromOffset(16,12),UDim2.new(1,-32,0,105),17)
-local yes=button(dialog,"Confirmer",UDim2.new(.5,5,1,-70),UDim2.new(.5,-21,0,48),Color3.fromRGB(155,35,85))
-local no=button(dialog,"Annuler",UDim2.new(0,16,1,-70),UDim2.new(.5,-21,0,48))
+local yes=button(dialog,"Confirm",UDim2.new(.5,5,1,-70),UDim2.new(.5,-21,0,48),Color3.fromRGB(155,35,85))
+local no=button(dialog,"Cancel",UDim2.new(0,16,1,-70),UDim2.new(.5,-21,0,48))
 local pendingConfirmation=nil
 local function confirm(message,fn)
     prompt.Text=message; pendingConfirmation=fn; modal.Visible=true
@@ -251,7 +267,7 @@ on(yes.Activated,function()
     if fn then fn() end
 end)
 local pages, nav={},{}
-local tabNames={Visual="Visuels",Combat="Visée",Farms="PNJ",Player="Joueur",Skin="Style",Misc="Options"}
+local tabNames={Visual="Visual",Combat="Combat",Farms="Farms",Player="Player",Skin="Skin",Misc="Misc"}
 local tabOrder={"Visual","Combat","Farms","Player","Skin","Misc"}
 local currentTab="Visual"
 navigation=make("ScrollingFrame",{Position=UDim2.fromOffset(12,80),Size=UDim2.fromOffset(160,400),
@@ -262,7 +278,7 @@ local function selectTab(name)
     subtitle.Text=tabNames[name].."  /  "..me.DisplayName
     for key,page in pairs(pages) do
         page.Visible=key==name
-        nav[key].BackgroundColor3=key==name and Color3.fromRGB(34,38,49) or Color3.fromRGB(22,25,33)
+        nav[key].BackgroundColor3=key==name and activeFill or Color3.fromRGB(27,18,31)
         nav[key].TextColor3=key==name and white or muted
         if tabAccents[key] then tabAccents[key].Visible=key==name end
     end
@@ -270,7 +286,7 @@ end
 for i,name in ipairs(tabOrder) do
     local b=button(navigation,tabNames[name],UDim2.fromOffset(14,80+(i-1)*65),UDim2.fromOffset(156,54))
     nav[name]=b
-    b.TextSize=12
+    b.TextSize=14
     tabAccents[name]=make("Frame",{Position=UDim2.new(.18,0,1,-2),Size=UDim2.new(.64,0,0,2),
         BorderSizePixel=0,BackgroundColor3=accent,Visible=false},b)
     local page=make("ScrollingFrame",{
@@ -288,8 +304,8 @@ end
 local function row(tab,height)
     local page=pages[tab]
     local r=make("Frame",{
-        Size=UDim2.new(1,0,0,height or 44),BorderSizePixel=0,
-        BackgroundColor3=Color3.fromRGB(24,27,35),LayoutOrder=#page:GetChildren(),
+        Size=UDim2.new(1,0,0,height or 50),BorderSizePixel=0,
+        BackgroundColor3=Color3.fromRGB(30,21,34),LayoutOrder=#page:GetChildren(),
     },page)
     corner(r,7)
     return r
@@ -308,9 +324,9 @@ local function toggle(tab,label,key)
     registerKey(tab,key)
     local r=row(tab)
     text(r,label,UDim2.fromOffset(12,0),UDim2.new(1,-118,1,0))
-    local b=button(r,"",UDim2.new(1,-100,0,6),UDim2.fromOffset(90,32))
+    local b=button(r,"",UDim2.new(1,-100,0,8),UDim2.fromOffset(90,34))
     local function refresh()
-        b.Text=cfg[key] and "Activé" or "Désactivé"
+        b.Text=cfg[key] and "ON" or "OFF"
         b.BackgroundColor3=cfg[key] and activeFill or Color3.fromRGB(34,38,49)
         b.TextColor3=cfg[key] and Color3.fromRGB(255,172,209) or muted
     end
@@ -324,17 +340,17 @@ end
 local activeSlider=nil
 local function slider(tab,label,key,minimum,maximum)
     registerKey(tab,key)
-    local r=row(tab,70)
+    local r=row(tab,72)
     local labelObject=text(r,"",UDim2.fromOffset(12,2),UDim2.new(1,-24,0,26),13)
     local track=make("Frame",{
-        Position=UDim2.fromOffset(57,48),Size=UDim2.new(1,-114,0,4),
-        BackgroundColor3=Color3.fromRGB(46,51,65),BorderSizePixel=0,
+        Position=UDim2.fromOffset(57,48),Size=UDim2.new(1,-114,0,7),
+        BackgroundColor3=Color3.fromRGB(49,33,53),BorderSizePixel=0,
     },r)
     corner(track,6)
     local fill=make("Frame",{Size=UDim2.fromScale(0,1),BackgroundColor3=accent,BorderSizePixel=0},track)
     corner(fill,6)
     local knob=make("Frame",{
-        AnchorPoint=Vector2.new(.5,.5),Size=UDim2.fromOffset(12,12),
+        AnchorPoint=Vector2.new(.5,.5),Size=UDim2.fromOffset(16,16),
         Position=UDim2.fromScale(0,.5),BackgroundColor3=white,BorderSizePixel=0,
     },track)
     corner(knob,12)
@@ -388,9 +404,9 @@ local function action(tab,label,callback,color)
     local b=button(r,label,UDim2.fromOffset(0,0),UDim2.fromScale(1,1),color)
     on(b.Activated,function()
         if label=="SUPPRIMER CONFIG FICHIER" then
-            confirm("Supprimer le fichier de configuration ?",callback)
+            confirm("Delete the saved config file?",callback)
         elseif label=="REINITIALISER CONFIG" then
-            confirm("Réinitialiser tous les réglages ?",callback)
+            confirm("Reset all settings?",callback)
         else callback() end
     end)
     return r
@@ -420,22 +436,24 @@ toggle("Combat","Wall Check","wallCheck")
 toggle("Combat","Team Check","teamCheck")
 toggle("Combat","Instant","instant")
 slider("Combat","Smooth (100 = plus lent)","smooth",0,100)
+slider("Combat","Max Turn Rate (deg/s)","turnRate",20,360)
+slider("Combat","Dead Zone (px)","deadZone",0,12)
 slider("Combat","Max Distance","aimDistance",50,2000)
-choice("Combat","Aim Part","aimPart",{"Tête","Torse","La plus proche"})
+choice("Combat","Aim Part","aimPart",{"Head","Torso","Closest"})
 toggle("Combat","Conserver la cible (Sticky Lock)","sticky")
 slider("Combat","Tolerance perte de cible (ms)","lockGrace",0,500)
-choice("Combat","Priorite de cible","priority",{"Centre du cercle","Distance","Vie restante"})
+choice("Combat","Priorite de cible","priority",{"Screen Center","Distance","Lowest Health"})
 toggle("Combat","Afficher cible verrouillee","showTarget")
-toggle("Combat","Anticipation du mouvement","prediction")
+toggle("Combat","Motion Prediction","prediction")
 slider("Combat","Avance de visee (ms)","leadMs",0,300)
-note("Combat","La visée choisit automatiquement une cible dans le cercle. Active « Conserver la cible » pour éviter les changements brusques.")
-note("Combat","Le délai réserve la cible brièvement sans viser à travers un obstacle. L’anticipation estime sa position future.")
-note("Combat","Silent Aim / Magic Bullet : indisponibles sans le code des armes et leur validation serveur.")
-note("Combat","La visée déplace la caméra. Elle ne modifie ni les impacts, ni la validation des tirs.")
-slider("Farms","Rayon zone","zoneRadius",5,100)
+note("Combat","Targets are acquired automatically in the FOV. Sticky Lock keeps the current target.")
+note("Combat","Grace briefly reserves a lost target. Prediction estimates movement; it does not change hit validation.")
+note("Combat","Silent Aim / Magic Bullet require a verified weapon integration. Not available in this build.")
+note("Combat","Camera aim moves the view. Server-side hit validation remains unchanged.")
+slider("Farms","Ground Zone Radius","zoneRadius",5,100)
 toggle("Farms","Lock NPC (camera uniquement)","lockNpc")
 toggle("Farms","Zone sol (repere local)","zone")
-note("Farms","Récolte automatique indisponible : la logique des objectifs et des récompenses du jeu n’est pas connue.")
+note("Farms","Auto Farm is unavailable without the game objective and reward logic.")
 toggle("Player","Speed Boost","speed")
 slider("Player","WalkSpeed","walkSpeed",16,150)
 toggle("Player","Noclip","noclip")
@@ -443,23 +461,38 @@ toggle("Player","Fly (camera + joystick)","fly")
 slider("Player","FlySpeed","flySpeed",5,150)
 toggle("Player","Vehicle Fly","vehicleFly")
 slider("Player","Vehicle Fly Speed","vehicleSpeed",5,200)
-note("Player","Vol : utilise + / − pour monter ou descendre. Véhicule : utilise son joystick. Le serveur peut corriger ces déplacements.")
-toggle("Skin","Invisible (vue locale)","invisible")
+note("Player","Fly: use + / - to ascend or descend. Vehicles use their joystick. Server corrections may apply.")
+toggle("Skin","Invisible (Local)","invisible")
 toggle("Skin","Skin Void (vue locale)","void")
 toggle("Skin","Rainbow Outfit (vue locale)","rainbowOutfit")
 slider("Skin","Outfit Rainbow Speed","outfitSpeed",1,20)
 toggle("Skin","Masquer accessoires 3D (local)","hideAccessories")
-note("Skin","Tenues nommées indisponibles : les identifiants des vêtements n’ont pas été fournis.")
-note("Skin","Les effets locaux ne rendent pas le personnage invisible pour les autres joueurs.")
+note("Skin","Named outfits need the corresponding clothing asset IDs.")
+note("Skin","Local appearance effects do not change what other players see.")
 local function refreshAll() for _,fn in ipairs(refreshers) do fn() end end
+local function applySmoothPreset(enable)
+    cfg.aim=enable; cfg.targetMode=1; cfg.manual=false; manualTargetId=nil
+    cfg.sticky=true; cfg.useFov=true; cfg.wallCheck=true; cfg.teamCheck=true
+    cfg.instant=false; cfg.smooth=90; cfg.turnRate=70; cfg.deadZone=2
+    cfg.fov=100; cfg.aimDistance=350; cfg.aimPart=1; cfg.lockGrace=100
+    cfg.prediction=false; cfg.profile=2
+    refreshAll(); notify("Smooth preset applied. Camera aim enabled.")
+end
+action("Combat","APPLY SMOOTH PRESET",function() applySmoothPreset(true) end,accent)
+do
+    local unsupported=row("Combat",54)
+    text(unsupported,"Silent Aim / Magic Bullet",UDim2.fromOffset(12,0),UDim2.new(1,-158,1,0),14)
+    local state=text(unsupported,"UNAVAILABLE",UDim2.new(1,-148,0,0),UDim2.fromOffset(138,54),12,muted)
+    state.TextXAlignment=Enum.TextXAlignment.Center
+end
 on(floating.Activated,function()
     cfg.aim=not cfg.aim
     markCustom()
-    refreshAll(); notify(cfg.aim and "Visée activée." or "Visée désactivée.")
+    refreshAll(); notify(cfg.aim and "Aimbot enabled." or "Aimbot disabled.")
 end)
-toggle("Combat","Afficher le bouton flottant","floatingAim")
-choice("Combat","Cibles automatiques","targetMode",{"Joueurs","PNJ","Joueurs et PNJ"})
-toggle("Combat","Cible manuelle uniquement","manual")
+toggle("Combat","Floating Aim Button","floatingAim")
+choice("Combat","Target Type","targetMode",{"Players","NPC","Players + NPCs"})
+toggle("Combat","Manual Target Only","manual")
 local playerRows=row("Combat",0)
 playerRows.AutomaticSize=Enum.AutomaticSize.Y
 playerRows.BackgroundTransparency=1
@@ -483,51 +516,52 @@ local function rebuildPlayers()
             local r=make("Frame",{Size=UDim2.new(1,0,0,108),BackgroundColor3=Color3.fromRGB(30,21,34),BorderSizePixel=0},playerRows)
             corner(r,8)
             text(r,other.DisplayName.." (@"..other.Name..")",UDim2.fromOffset(12,3),UDim2.new(1,-24,0,42),15)
-            local ignore=button(r,ignored[tostring(other.UserId)] and "Ignoré" or "Ignorer",
+            local ignore=button(r,ignored[tostring(other.UserId)] and "Ignored" or "Ignore",
                 UDim2.new(0,12,0,54),UDim2.new(.5,-18,0,44))
-            local choose=button(r,"Choisir comme cible",UDim2.new(.5,6,0,54),UDim2.new(.5,-18,0,44),accent)
+            local choose=button(r,"Select Target",UDim2.new(.5,6,0,54),UDim2.new(.5,-18,0,44),accent)
             listOn(ignore.Activated,function()
                 local key=tostring(other.UserId)
                 ignored[key]=not ignored[key] or nil
-                ignore.Text=ignored[key] and "Ignoré" or "Ignorer"
-                notify(ignored[key] and (other.DisplayName.." ignoré.") or (other.DisplayName.." réintégré."))
+                ignore.Text=ignored[key] and "Ignored" or "Ignore"
+                notify(ignored[key] and (other.DisplayName.." ignored.") or (other.DisplayName.." allowed."))
             end)
             listOn(choose.Activated,function()
                 ignored[tostring(other.UserId)]=nil
                 manualTargetId=other.UserId; cfg.manual=true; cfg.aim=true; cfg.targetMode=1
-                refreshAll(); notify("Cible manuelle : "..other.DisplayName)
+                refreshAll(); notify("Manual target: "..other.DisplayName)
             end)
         end
     end
 end
-action("Combat","Actualiser la liste des joueurs",rebuildPlayers)
-action("Combat","Revenir au choix automatique",function()
-    cfg.manual=false; manualTargetId=nil; refreshAll(); notify("Choix automatique rétabli.")
+action("Combat","Refresh Player List",rebuildPlayers)
+action("Combat","Clear Manual Target",function()
+    cfg.manual=false; manualTargetId=nil; refreshAll(); notify("Automatic target selection restored.")
 end)
 on(Players.PlayerAdded,rebuildPlayers)
 on(Players.PlayerRemoving,function(other)
     if manualTargetId==other.UserId then
-        manualTargetId=nil; notify("La cible manuelle a quitté la partie.")
+        manualTargetId=nil; notify("Manual target left the server.")
     end
     -- Removing fires before GetPlayers loses the departing player; use deferred refresh.
     task.defer(function() if not stopped then rebuildPlayers() end end)
 end)
 rebuildPlayers()
-toggle("Visual","Afficher les alliés","showAllies")
-choice("Visual","Couleur des alliés","allyColor",colorNames)
-slider("Visual","Taille du texte ESP","espTextSize",12,24)
-slider("Visual","Épaisseur des traits","lineWidth",1,4)
-slider("Visual","Transparence surbrillance (%)","espTransparency",0,100)
-toggle("Misc","Mode performances","performance")
-slider("Misc","Fréquence des visuels (Hz)","visualFps",10,60)
-note("Misc","Le mode performances limite les visuels. La visée reste mise à jour à chaque image.")
+toggle("Visual","Show Allies","showAllies")
+choice("Visual","Ally Color","allyColor",colorNames)
+slider("Visual","ESP Text Size","espTextSize",12,24)
+slider("Visual","Line Thickness","lineWidth",1,4)
+slider("Visual","Highlight Transparency (%)","espTransparency",0,100)
+toggle("Misc","Performance Mode","performance")
+slider("Misc","Visual Update Rate (Hz)","visualFps",10,60)
+note("Misc","Performance mode limits visual updates. Camera aiming runs every frame.")
 local profileRow=row("Misc")
-text(profileRow,"Profil de réglages",UDim2.fromOffset(12,0),UDim2.new(1,-152,1,0))
-local profileButton=button(profileRow,"Personnalisé",UDim2.new(1,-138,0,6),UDim2.fromOffset(128,32),accent)
-local profileNames={"Visuels","Visée fluide","Personnalisé"}
+text(profileRow,"Preset",UDim2.fromOffset(12,0),UDim2.new(1,-152,1,0))
+local profileButton=button(profileRow,"Custom",UDim2.new(1,-138,0,6),UDim2.fromOffset(128,32),accent)
+local profileNames={"Visual","Smooth Aim","Custom"}
 profileRefresh=function() profileButton.Text=profileNames[cfg.profile] end
 table.insert(refreshers,profileRefresh)
 registerKey("Misc","profile")
+profileRefresh()
 on(profileButton.Activated,function()
     cfg.profile=cfg.profile%3+1
     if cfg.profile==1 then
@@ -535,21 +569,22 @@ on(profileButton.Activated,function()
         cfg.name=true; cfg.distance=true; cfg.healthBar=true
     elseif cfg.profile==2 then
         cfg.aim=true; cfg.targetMode=1; cfg.manual=false; cfg.sticky=true; cfg.useFov=true
-        cfg.wallCheck=true; cfg.teamCheck=true; cfg.instant=false; cfg.smooth=85
-        cfg.fov=130; cfg.aimPart=1; cfg.prediction=false
+        cfg.wallCheck=true; cfg.teamCheck=true; cfg.instant=false
+        cfg.fov=100; cfg.aimDistance=350; cfg.aimPart=1; cfg.prediction=false
+        cfg.smooth=90; cfg.turnRate=70; cfg.deadZone=2; cfg.lockGrace=100
     end
-    refreshAll(); notify("Profil : "..profileNames[cfg.profile])
+    refreshAll(); notify("Preset: "..profileNames[cfg.profile])
 end)
 action("Misc","SAUVEGARDER CONFIG",function()
-    if type(writefile)~="function" then notify("Sauvegarde fichier non disponible dans cet environnement."); return end
+    if type(writefile)~="function" then notify("File saving is unavailable in this environment."); return end
     local ok,err=pcall(function() writefile(configFile,Http:JSONEncode({version=3,settings=cfg,ignored=ignored})) end)
-    notify(ok and "Configuration enregistrée." or ("Erreur de sauvegarde : "..tostring(err)))
+    notify(ok and "Config saved." or ("Save error: "..tostring(err)))
 end,Color3.fromRGB(50,155,90))
 action("Misc","CHARGER CONFIG",function()
-    if type(readfile)~="function" then notify("Lecture fichier non disponible dans cet environnement."); return end
+    if type(readfile)~="function" then notify("File reading is unavailable in this environment."); return end
     local ok,data=pcall(function() return Http:JSONDecode(readfile(configFile)) end)
     if not ok or type(data)~="table" or (data.version~=2 and data.version~=3) or type(data.settings)~="table" then
-        notify("Configuration absente, invalide ou incompatible."); return
+        notify("Config is missing, invalid or incompatible."); return
     end
     for key,default in pairs(defaults) do
         local value=data.settings[key]
@@ -568,52 +603,52 @@ action("Misc","CHARGER CONFIG",function()
         end
     end
     cfg.manual=false; manualTargetId=nil
-    rebuildPlayers(); refreshAll(); notify("Configuration chargée.")
+    rebuildPlayers(); refreshAll(); notify("Config loaded.")
 end,Color3.fromRGB(55,110,190))
 action("Misc","REINITIALISER CONFIG",function()
     for key,value in pairs(defaults) do cfg[key]=value end
     table.clear(ignored); manualTargetId=nil
-    rebuildPlayers(); refreshAll(); notify("Réglages réinitialisés. La sauvegarde reste présente.")
+    rebuildPlayers(); refreshAll(); notify("Settings reset. Saved file kept.")
 end,Color3.fromRGB(160,55,65))
 action("Misc","SUPPRIMER CONFIG FICHIER",function()
-    if type(delfile)~="function" then notify("Suppression fichier non disponible."); return end
+    if type(delfile)~="function" then notify("File deletion is unavailable."); return end
     local ok,err=pcall(function() delfile(configFile) end)
-    notify(ok and "Fichier supprimé." or ("Suppression impossible : "..tostring(err)))
+    notify(ok and "Saved config deleted." or ("Delete failed: "..tostring(err)))
 end)
-note("Misc","La sauvegarde locale nécessite que cet environnement permette de créer et lire des fichiers.")
+note("Misc","Saving requires file read/write support in this environment.")
 action("Misc","FERMER ET TOUT RESTAURER",function() gui:Destroy() end)
 for _,tab in ipairs(tabOrder) do
-    action(tab,"Réinitialiser cet onglet",function()
-        confirm("Réinitialiser l'onglet « "..tabNames[tab].." » ?",function()
+    action(tab,"Reset This Tab",function()
+        confirm("Reset tab: "..tabNames[tab].."?",function()
             for key in pairs(tabKeys[tab] or {}) do cfg[key]=defaults[key] end
             if tab=="Combat" then table.clear(ignored); manualTargetId=nil; rebuildPlayers() end
-            refreshAll(); notify("Onglet réinitialisé : "..tabNames[tab])
+            refreshAll(); notify("Tab reset: "..tabNames[tab])
         end)
     end)
 end
-choice("Misc","Taille du menu","uiSize",{"Compact","Standard","Large"})
-toggle("Misc","Afficher l’aide détaillée","showHelp")
-toggle("Misc","Afficher le diagnostic","showDiagnostics")
+choice("Misc","Menu Size","uiSize",{"Compact","Reference","Large"})
+toggle("Misc","Show Detailed Help","showHelp")
+toggle("Misc","Show Diagnostics","showDiagnostics")
 local diagnosticRow=row("Misc",210)
 diagnosticBox=make("TextBox",{Position=UDim2.fromOffset(8,8),Size=UDim2.new(1,-16,1,-16),
     BackgroundColor3=Color3.fromRGB(18,16,22),TextColor3=white,TextSize=14,
-    Font=Enum.Font.Code,Text="Aucune erreur enregistrée.",ClearTextOnFocus=false,
+    Font=Enum.Font.Code,Text="No errors recorded.",ClearTextOnFocus=false,
     TextEditable=false,MultiLine=true,TextWrapped=true,
     TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top},diagnosticRow)
-local copyDiagnostic=action("Misc","Copier le diagnostic",function()
-    local export="MobileAssist V5\n"..table.concat(diagnostics,"\n\n")
+local copyDiagnostic=action("Misc","Copy Diagnostics",function()
+    local export="MobileAssist V6\n"..table.concat(diagnostics,"\n\n")
     if type(setclipboard)=="function" then
         local ok,err=pcall(function() setclipboard(export) end)
-        notify(ok and "Diagnostic copié." or ("Copie impossible : "..tostring(err)))
+        notify(ok and "Diagnostics copied." or ("Copy failed: "..tostring(err)))
     else
         diagnosticBox.Text=export; diagnosticBox.TextEditable=true; diagnosticBox:CaptureFocus()
         diagnosticBox.SelectionStart=1; diagnosticBox.CursorPosition=#export+1
-        status.Text="Sélectionne le texte du diagnostic puis copie-le."
+        status.Text="Select and copy the diagnostic text."
     end
 end)
-local clearDiagnostic=action("Misc","Effacer le diagnostic",function() table.clear(diagnostics); updateDiagnostics() end)
-local resumeDiagnostic=action("Misc","Reprendre après une erreur",function()
-    runtimeFailed=false; notify("Reprise demandée. Les fonctions restent désactivées.")
+local clearDiagnostic=action("Misc","Clear Diagnostics",function() table.clear(diagnostics); updateDiagnostics() end)
+local resumeDiagnostic=action("Misc","Resume After Error",function()
+    runtimeFailed=false; notify("Resumed. Features remain disabled.")
 end)
 local function refreshDiagnosticVisibility()
     diagnosticRow.Visible=cfg.showDiagnostics
@@ -629,11 +664,11 @@ local function layout(viewport)
     local ok,result=pcall(function() return GuiService:GetGuiInset() end)
     if ok then inset=result end
     safeTop=math.max(80,inset.Y+12)
-    -- Resize the container, not the font: the default occupies a small part of a landscape display.
-    local sizes={{520,350},{620,420},{740,480}}
+    -- Match the reference in landscape while keeping a readable mobile portrait fallback.
+    local sizes={{720,430},{960,540},{1100,620}}
     local preference=sizes[cfg.uiSize]
     local portrait=viewport.X<viewport.Y
-    local preferredWidth=portrait and (350+(cfg.uiSize-1)*20) or preference[1]
+    local preferredWidth=portrait and (350+(cfg.uiSize-1)*10) or preference[1]
     local preferredHeight=portrait and (460+(cfg.uiSize-1)*60) or preference[2]
     uiWidth=math.max(240,math.min(preferredWidth,viewport.X-24))
     uiHeight=math.max(160,math.min(preferredHeight,viewport.Y-safeTop-16))
@@ -644,22 +679,25 @@ local function layout(viewport)
     local minY,maxY=safeTop+uiHeight/2,viewport.Y-uiHeight/2-12
     window.Position=UDim2.fromOffset(math.clamp(x,minX,math.max(minX,maxX)),
         math.clamp(y,minY,math.max(minY,maxY)))
-    title.Size=UDim2.fromOffset(uiWidth-116,26); title.TextSize=18
+    title.Size=UDim2.fromOffset(uiWidth-116,26); title.TextSize=portrait and 16 or 22
     subtitle.Size=UDim2.fromOffset(uiWidth-40,18)
     subtitle.TextWrapped=false; subtitle.TextTruncate=Enum.TextTruncate.AtEnd
     minimize.Position=UDim2.new(1,-84,0,10); minimize.Size=UDim2.fromOffset(32,32)
     close.Position=UDim2.new(1,-44,0,10); close.Size=UDim2.fromOffset(32,32)
-    navigation.Position=UDim2.fromOffset(12,62)
-    navigation.Size=UDim2.fromOffset(uiWidth-24,34)
-    navigation.ScrollingDirection=Enum.ScrollingDirection.X
-    navigation.CanvasSize=UDim2.new()
-    navigation.ScrollBarThickness=0
+    local sidebar=not portrait
+    navigation.Position=UDim2.fromOffset(14,sidebar and 76 or 62)
+    navigation.Size=sidebar and UDim2.fromOffset(158,uiHeight-116) or UDim2.fromOffset(uiWidth-28,36)
+    navigation.ScrollingDirection=sidebar and Enum.ScrollingDirection.Y or Enum.ScrollingDirection.X
+    navigation.CanvasSize=sidebar and UDim2.fromOffset(0,6*62) or UDim2.new()
+    navigation.ScrollBarThickness=sidebar and 2 or 0
     local tabWidth=(uiWidth-24)/6
     for i,tab in ipairs(tabOrder) do
-        nav[tab].Position=UDim2.fromOffset((i-1)*tabWidth,0)
-        nav[tab].Size=UDim2.fromOffset(tabWidth-2,32)
-        pages[tab].Position=UDim2.fromOffset(12,104)
-        pages[tab].Size=UDim2.fromOffset(uiWidth-24,math.max(30,uiHeight-140))
+        nav[tab].Position=sidebar and UDim2.fromOffset(0,(i-1)*62) or UDim2.fromOffset((i-1)*tabWidth,0)
+        nav[tab].Size=sidebar and UDim2.fromOffset(150,54) or UDim2.fromOffset(tabWidth-2,34)
+        nav[tab].TextSize=sidebar and 15 or 11
+        pages[tab].Position=UDim2.fromOffset(sidebar and 184 or 12,sidebar and 76 or 106)
+        pages[tab].Size=UDim2.fromOffset(sidebar and uiWidth-200 or uiWidth-24,
+            math.max(30,uiHeight-(sidebar and 116 or 142)))
     end
     status.Position=UDim2.fromOffset(14,uiHeight-30)
     status.Size=UDim2.fromOffset(uiWidth-28,22); status.TextSize=12
@@ -1104,7 +1142,7 @@ local function frame(dt)
     if not lastViewport or viewport~=lastViewport or lastUiSize~=cfg.uiSize then layout(viewport) end
     floating.Visible=cfg.floatingAim and not window.Visible
     if lastFloatingAim~=cfg.aim then
-        floating.Text=cfg.aim and "Visée : activée" or "Visée : arrêt"
+        floating.Text=cfg.aim and "Aim: ON" or "Aim: OFF"
         floating.BackgroundColor3=cfg.aim and activeFill or Color3.fromRGB(31,35,45)
         lastFloatingAim=cfg.aim
     end
@@ -1187,22 +1225,31 @@ local function frame(dt)
     targetStatus.Visible=cfg.showTarget and (cfg.aim or npcEnabled)
     if selected then
         targetMarker.Position=UDim2.fromOffset(selected.px,selected.py)
-        local partName=selected.part.Name=="Head" and "Tête" or
-            ((selected.part.Name=="UpperTorso" or selected.part.Name=="Torso") and "Torse" or selected.part.Name)
-        targetStatus.Text=string.format("Cible : %s | %s | %d studs",selected.label,
+        local partName=selected.part.Name=="Head" and "Head" or
+            ((selected.part.Name=="UpperTorso" or selected.part.Name=="Torso") and "Torso" or selected.part.Name)
+        targetStatus.Text=string.format("LOCK: %s | %s | %d studs",selected.label,
             partName,math.floor(selected.distance))
     else
-        targetStatus.Text=holding and "Cible temporairement hors vue"
-            or "Recherche d’une cible dans le cercle"
+        targetStatus.Text=holding and "Target temporarily out of view"
+            or "Waiting for a target in FOV"
     end
-    if selected then
+    if selected and (cfg.instant or selected.separation>cfg.deadZone) then
         local destination=selected.part.Position
         if cfg.prediction then
             destination=destination+selected.part.AssemblyLinearVelocity*(cfg.leadMs/1000)
         end
-        if (destination-origin).Magnitude>.01 then
-        local alpha=cfg.instant and 1 or 1-math.exp(-(2+(100-cfg.smooth)*.28)*dt)
-        camera.CFrame=camera.CFrame:Lerp(CFrame.lookAt(origin,destination),alpha)
+        local delta=destination-origin
+        if delta.Magnitude>.01 then
+            -- Bound angular motion and ignore long resume frames to avoid sudden snaps.
+            local stepDt=math.min(dt,.1)
+            local alpha=1
+            if not cfg.instant then
+                alpha=1-math.exp(-(2+(100-cfg.smooth)*.28)*stepDt)
+                local dot=math.clamp(camera.CFrame.LookVector:Dot(delta.Unit),-1,1)
+                local angle=math.acos(dot)
+                if angle>.00001 then alpha=math.min(alpha,math.rad(cfg.turnRate)*stepDt/angle) end
+            end
+            camera.CFrame=camera.CFrame:Lerp(CFrame.lookAt(origin,destination),alpha)
         end
     end
     updateCharacter(dt,camera)
