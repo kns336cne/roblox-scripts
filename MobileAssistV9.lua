@@ -492,8 +492,9 @@ local weaponApi={
     upvalue=getupvalue or (debug and debug.getupvalue),
 }
 local function weaponState(message)
+    local changed=weapon.message~=message
     weapon.message=message
-    notify("Weapon: "..message)
+    if changed then notify("Weapon: "..message) end
     if weaponStatus then
         weaponStatus.Text="SHOT CONTROLS / "..message.."\nRedirected calls: "..weapon.shots.." (not confirmed hits)"
     end
@@ -550,8 +551,8 @@ local function weaponTransform(context,direction)
     return copy,unit
 end
 integrateWeapon=function()
-    if weapon.fn then weaponState("Hook ready; enable Silent Aim or Magic Bullet"); return true end
     weapon.attempted=true
+    if weapon.fn then return true end
     if type(weaponApi.gc)~="function" or type(weaponApi.constants)~="function"
         or type(weaponApi.hook)~="function" or type(weaponApi.upvalue)~="function" then
         weaponState("Missing getgc / getconstants / hookfunction / getupvalue")
@@ -586,7 +587,7 @@ integrateWeapon=function()
             end
         end
     end
-    if not found then weaponState("Weapon not found: equip a gun, then SCAN WEAPON"); return false end
+    if not found then weaponState("Weapon not found: equip a gun, then enable the shot control again"); return false end
     local verifiedState=weaponUpvalue(found,1)
     local verifiedCharacter=weaponUpvalue(found,2)
     local original
@@ -609,7 +610,7 @@ integrateWeapon=function()
     original=result
     weapon.fn=found; weapon.original=original
     weapon.state=verifiedState; weapon.characterState=verifiedCharacter
-    weaponState("Hook ready; enable Silent Aim or Magic Bullet")
+    weaponState("Hook installed; server impacts unverified")
     return true
 end
 local function restoreWeapon()
