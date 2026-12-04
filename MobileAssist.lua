@@ -1,4 +1,4 @@
--- MobileAssistV2.lua
+-- MobileAssistV3.lua
 -- Client-only controls. No weapon remotes or server-side rewards are modified.
 local Players = game:GetService("Players")
 local Run = game:GetService("RunService")
@@ -16,7 +16,9 @@ local defaults = {
     rainbowSkeleton=false, rainbowTracer=false, rainbowBox=false,
     rainbowSpeed=12, espDistance=2500, showFov=true, fov=130,
     aim=false, useFov=true, wallCheck=true, teamCheck=true,
-    instant=false, smooth=85, aimDistance=600, aimPart=3,
+    instant=false, smooth=85, aimDistance=600, aimPart=1,
+    sticky=true, lockGrace=150, priority=1, showTarget=true,
+    prediction=false, leadMs=100,
     speed=false, walkSpeed=50, noclip=false, fly=false, flySpeed=60,
     vehicleFly=false, vehicleSpeed=80, invisible=false, void=false,
     rainbowOutfit=false, outfitSpeed=5, hideAccessories=false,
@@ -30,6 +32,7 @@ local limits = {
     flySpeed={5,150}, vehicleSpeed={5,200}, outfitSpeed={1,20},
     zoneRadius={5,100}, skeletonColor={1,6}, tracerColor={1,6},
     boxColor={1,6}, fovColor={1,6}, aimPart={1,3},
+    lockGrace={0,500}, priority={1,3}, leadMs={0,300},
 }
 local palette = {
     {"Rose",Color3.fromRGB(255,45,145)},
@@ -117,7 +120,7 @@ local function text(parent,label,pos,size,fontSize,color)
         TextSize=fontSize or 15,TextXAlignment=Enum.TextXAlignment.Left,
     },parent)
 end
-local title=text(window,"MOBILE ASSIST / GUILD WARS",UDim2.fromOffset(18,8),
+local title=text(window,"MOBILE ASSIST V3 / GUILD WARS",UDim2.fromOffset(18,8),
     UDim2.fromOffset(650,30),21)
 title.Font=Enum.Font.GothamBold
 text(window,"JOUEUR : "..me.DisplayName,UDim2.fromOffset(18,39),
@@ -274,6 +277,14 @@ toggle("Combat","Instant","instant")
 slider("Combat","Smooth (100 = plus lent)","smooth",0,100)
 slider("Combat","Max Distance","aimDistance",50,2000)
 choice("Combat","Aim Part","aimPart",{"Head","Torso","Closest"})
+toggle("Combat","Conserver la cible (Sticky Lock)","sticky")
+slider("Combat","Tolerance perte de cible (ms)","lockGrace",0,500)
+choice("Combat","Priorite de cible","priority",{"Centre du FOV","Distance","Vie restante"})
+toggle("Combat","Afficher cible verrouillee","showTarget")
+toggle("Combat","Anticipation du mouvement","prediction")
+slider("Combat","Avance de visee (ms)","leadMs",0,300)
+note("Combat","Activation : verrouillage automatique sur la partie choisie. Sticky Lock garde la cible tant qu'elle reste valide dans le FOV.")
+note("Combat","Tolerance : reserve la cible brièvement, sans viser a travers un obstacle. Anticipation : estimation camera, pas un Magic Bullet.")
 note("Combat","Silent Aim / Magic Bullet : indisponibles sans le code des armes et leur validation serveur.")
 note("Combat","Pas de mode anti-detection garanti. La visee camera ne garantit pas les impacts.")
 slider("Farms","Rayon zone","zoneRadius",5,100)
@@ -479,6 +490,7 @@ local function drawRecord(r,humanoid,camera,distance,now)
     r.highlight.Enabled=cfg.highlight
     r.box.Visible=false; r.label.Visible=false; r.bar.Visible=false; r.tracer.Visible=false
     for _,bone in ipairs(r.bones) do bone.Visible=false end
+    if not (cfg.box or cfg.name or cfg.distance or cfg.healthText or cfg.healthBar or cfg.tracer or cfg.skeleton) then return end
     local x,y,x2,y2=bounds(r.character,camera)
     if not x then return end
     local boxColor=rainbow(cfg.rainbowBox,cfg.boxColor,now)
@@ -676,6 +688,18 @@ local function cleanup()
     table.clear(records)
 end
 on(gui.Destroying,cleanup)
+local targetMarker=make("Frame",{
+    AnchorPoint=Vector2.new(.5,.5),Size=UDim2.fromOffset(16,16),
+    BackgroundTransparency=1,Visible=false,
+},overlay)
+corner(targetMarker,10)
+make("UIStroke",{Color=Color3.fromRGB(100,255,170),Thickness=2},targetMarker)
+local targetStatus=text(overlay,"",UDim2.new(.5,0,0,44),UDim2.fromOffset(480,26),13)
+targetStatus.AnchorPoint=Vector2.new(.5,0)
+targetStatus.TextXAlignment=Enum.TextXAlignment.Center
+targetStatus.TextStrokeTransparency=.2
+local lockedCharacter=nil
+local lostAt=nil
 local function frame(dt)
     local camera=workspace.CurrentCamera
     if not camera then return end
@@ -689,8 +713,28 @@ local function frame(dt)
     local origin=camera.CFrame.Position
     local root=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
     local rangeOrigin=root and root.Position or origin
-    local target=nil
-    local best=cfg.useFov and cfg.fov or math.huge
+    local candidates,aliveTargets={},{}
+    local best=nil
+    local function consider(character,humanoid,label)
+        local part=aimPart(character,camera,center)
+        if not part or not part:IsA("BasePart") then return end
+        local distance=(part.Position-rangeOrigin).Magnitude
+        if distance>cfg.aimDistance then return end
+        aliveTargets[character]=true
+        local p,onScreen=camera:WorldToViewportPoint(part.Position)
+        local separation=(Vector2.new(p.X,p.Y)-center).Magnitude
+        if not onScreen or (cfg.useFov and separation>cfg.fov)
+            or not visible(camera,character,part) then return end
+        local score=separation
+        if cfg.priority==2 then score=distance end
+        if cfg.priority==3 then score=humanoid.Health end
+        local candidate={character=character,part=part,label=label,distance=distance,
+            separation=separation,score=score,point=Vector2.new(p.X,p.Y)}
+        candidates[character]=candidate
+        if not best or score<best.score or (score==best.score and separation<best.separation) then
+            best=candidate
+        end
+    end
     for _,other in ipairs(Players:GetPlayers()) do
         if other~=me then
             local character=other.Character
@@ -704,14 +748,7 @@ local function frame(dt)
                 elseif records[other] then
                     records[other].frame.Visible=false; records[other].highlight.Enabled=false
                 end
-                if cfg.aim and distance<=cfg.aimDistance then
-                    local part=aimPart(character,camera,center)
-                    if part and part:IsA("BasePart") then
-                        local p,onScreen=camera:WorldToViewportPoint(part.Position)
-                        local d=(Vector2.new(p.X,p.Y)-center).Magnitude
-                        if onScreen and d<best and visible(camera,character,part) then best=d; target=part end
-                    end
-                end
+                if cfg.aim then consider(character,humanoid,other.DisplayName) end
             elseif records[other] then eraseRecord(other) end
         end
     end
@@ -719,18 +756,46 @@ local function frame(dt)
         scanNpcs(now)
         for _,humanoid in ipairs(npcCache) do
             local character=humanoid.Parent
-            local part=character and (character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart"))
-            if humanoid.Health>0 and part and part:IsA("BasePart")
-                and (part.Position-rangeOrigin).Magnitude<=cfg.aimDistance then
-                local p,onScreen=camera:WorldToViewportPoint(part.Position)
-                local d=(Vector2.new(p.X,p.Y)-center).Magnitude
-                if onScreen and d<best and visible(camera,character,part) then best=d; target=part end
+            if character and humanoid.Health>0
+                and not Players:GetPlayerFromCharacter(character) then
+                consider(character,humanoid,"NPC : "..character.Name)
             end
         end
     end
-    if target and (target.Position-origin).Magnitude>.01 then
+    local selected=best
+    local holding=false
+    if not cfg.aim and not cfg.lockNpc then
+        lockedCharacter=nil; lostAt=nil; selected=nil
+    elseif cfg.sticky and lockedCharacter then
+        if candidates[lockedCharacter] then
+            selected=candidates[lockedCharacter]; lostAt=nil
+        elseif aliveTargets[lockedCharacter] then
+            lostAt=lostAt or now
+            if now-lostAt<cfg.lockGrace/1000 then selected=nil; holding=true end
+        else lockedCharacter=nil; lostAt=nil end
+    end
+    if selected then
+        lockedCharacter=selected.character; lostAt=nil
+    elseif not holding then lockedCharacter=nil; lostAt=nil end
+    targetMarker.Visible=selected~=nil and cfg.showTarget
+    targetStatus.Visible=cfg.showTarget and (cfg.aim or cfg.lockNpc)
+    if selected then
+        targetMarker.Position=UDim2.fromOffset(selected.point.X,selected.point.Y)
+        targetStatus.Text=string.format("LOCK : %s | %s | %d studs",selected.label,
+            selected.part.Name,math.floor(selected.distance))
+    else
+        targetStatus.Text=holding and "LOCK : cible temporairement hors vue"
+            or "LOCK : recherche d'une cible dans le FOV"
+    end
+    if selected then
+        local destination=selected.part.Position
+        if cfg.prediction then
+            destination=destination+selected.part.AssemblyLinearVelocity*(cfg.leadMs/1000)
+        end
+        if (destination-origin).Magnitude>.01 then
         local alpha=cfg.instant and 1 or 1-math.exp(-(2+(100-cfg.smooth)*.28)*dt)
-        camera.CFrame=camera.CFrame:Lerp(CFrame.lookAt(origin,target.Position),alpha)
+        camera.CFrame=camera.CFrame:Lerp(CFrame.lookAt(origin,destination),alpha)
+        end
     end
     updateCharacter(dt,camera)
 end
