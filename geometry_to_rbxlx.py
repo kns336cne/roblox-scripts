@@ -39,8 +39,9 @@ def convert(data):
     workspace, _ = item(document, "Workspace", "Workspace")
     map_model, _ = item(workspace, "Model", "RecoveredMap")
     weapons_model, _ = item(workspace, "Model", "RecoveredWeaponModels")
-    counts = {"mapParts": 0, "weaponParts": 0, "unionPlaceholders": 0}
-    allowed = {"Part", "MeshPart", "WedgePart", "CornerWedgePart", "TrussPart", "Seat", "VehicleSeat"}
+    visuals_model, _ = item(workspace, "Model", "RecoveredClientVisuals")
+    counts = {"mapParts": 0, "weaponParts": 0, "visualParts": 0, "unionPlaceholders": 0, "skippedTerrain": 0}
+    allowed = {"Part", "MeshPart", "WedgePart", "CornerWedgePart", "TrussPart", "Seat", "VehicleSeat", "SpawnLocation"}
 
     def part(parent, record, offset=None):
         classname = record.get("className", "Part")
@@ -99,6 +100,10 @@ def convert(data):
                 scalar(dp, "token", "AlphaMode", decoration.get("alphaMode", 0))
 
     for record in data.get("map", []):
+        # Terrain inherits BasePart but its bounding box is not terrain geometry.
+        if record.get("className") == "Terrain":
+            counts["skippedTerrain"] += 1
+            continue
         part(map_model, record)
         counts["mapParts"] += 1
     # Put static weapon copies in a gallery away from the captured map.
@@ -112,6 +117,16 @@ def convert(data):
         for record in parts:
             part(model, record, offset)
             counts["weaponParts"] += 1
+    for index, visual in enumerate(data.get("visualModels", [])):
+        model, _ = item(visuals_model, "Model", visual.get("name", "Visual"))
+        parts = visual.get("parts", [])
+        if not parts:
+            continue
+        base = parts[0]["cframe"][:3]
+        offset = [(index % 12) * 20 - base[0], 5020 - base[1], (index // 12) * 20 - base[2]]
+        for record in parts:
+            part(model, record, offset)
+            counts["visualParts"] += 1
     return document, counts
 
 
