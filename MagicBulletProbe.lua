@@ -491,6 +491,7 @@ local weaponApi={
     constants=getconstants or (debug and debug.getconstants),
     hook=hookfunction,
     upvalue=getupvalue or (debug and debug.getupvalue),
+    upvalues=getupvalues or (debug and debug.getupvalues),
 }
 local function weaponState(message)
     local changed=weapon.message~=message
@@ -511,6 +512,125 @@ end
 -- Bounded observations of the game's own raycast results; no extra shots.
 local probe={status="Not installed",traces={},pending={},sequence=0,errors=0,
     helper=nil,original=nil,hitboxes=nil,scopes=setmetatable({},{__mode="k"})}
+local function probeFunctionInfo(fn)
+    local info={}
+    if debug and type(debug.info)=="function" then
+        local ok,source,line,name=pcall(debug.info,fn,"sln")
+        if ok then
+            info.source=type(source)=="string" and source:sub(1,180) or false
+            info.line=type(line)=="number" and line or false
+            info.name=type(name)=="string" and name:sub(1,80) or false
+        end
+    end
+    local ok,values=pcall(weaponApi.constants,fn)
+    local present={}
+    if ok and type(values)=="table" then
+        local count=0
+        for _,value in pairs(values) do
+            count=count+1
+            if type(value)=="string" then present[value]=true end
+        end
+        info.constantCount=count
+    else info.constantsUnavailable=true end
+    local terms={"FilterDescendantsInstances","Armor_","couvre","lancerRayon","Raycast",
+        "FireServer","sortie","pieces","Bloque","Origin","Direction","rayon","rayonCamera"}
+    info.terms={}
+    for _,term in ipairs(terms) do if present[term] then table.insert(info.terms,term) end end
+    return info,present
+end
+local function discoverProbe(root)
+    local report={method="bounded live upvalue graph",functions={},rootSlots={},
+        rayCandidates={},dispatchCandidates={},remoteCandidates={},truncated=false,
+        batchApi=type(weaponApi.upvalues)=="function"}
+    local queue={{fn=root,path="projectile",depth=0}}
+    local seen={[root]=true}
+    local rays,dispatches,remotes,maps={},{},{},{}
+    local rayPaths,dispatchPaths,remotePaths,mapDepths={},{},{},{}
+    local function enqueue(fn,path,depth)
+        if type(fn)~="function" or seen[fn] then return end
+        if #queue>=24 then report.truncated=true;return end
+        seen[fn]=true;table.insert(queue,{fn=fn,path=path,depth=depth})
+    end
+    local function valueAt(t,key)
+        local value=rawget(t,key)
+        if value~=nil then return value end
+        local ok,result=pcall(function()return t[key]end)
+        return ok and result or nil
+    end
+    local function addRemote(value,path)
+        if typeof(value)~="Instance" then return end
+        local ok,isRemote=pcall(function()return value:IsA("RemoteEvent") or value:IsA("UnreliableRemoteEvent")end)
+        if ok and isRemote and not remotePaths[value] then
+            remotePaths[value]=path;table.insert(remotes,value)
+            table.insert(report.remoteCandidates,{path=path,name=value.Name,class=value.ClassName})
+        end
+    end
+    local index=1
+    while index<=#queue and index<=24 do
+        local node=queue[index];index=index+1
+        local info,constants=probeFunctionInfo(node.fn)
+        info.path=node.path;info.depth=node.depth;table.insert(report.functions,info)
+        if constants.Armor_ and constants.couvre and constants.lancerRayon and not rayPaths[node.fn] then
+            rayPaths[node.fn]=node.path;table.insert(rays,node.fn)
+            table.insert(report.rayCandidates,node.path)
+        end
+        if node.depth<2 then
+            local slots={}
+            local batchOk,batch=false,nil
+            if type(weaponApi.upvalues)=="function" then batchOk,batch=pcall(weaponApi.upvalues,node.fn) end
+            if batchOk and type(batch)=="table" then
+                for slot,value in pairs(batch) do
+                    if type(slot)=="number" and slot>=1 and slot<=32 and slot%1==0 then slots[slot]=value end
+                end
+            end
+            if next(slots)==nil then
+                for slot=1,32 do slots[slot]=weaponUpvalue(node.fn,slot) end
+            end
+            for slot=1,32 do
+                local value=slots[slot]
+                if value~=nil then
+                    local path=node.path..".upvalue["..slot.."]"
+                    local summary={index=slot,type=typeof(value)}
+                    if type(value)=="function" then
+                        local description=probeFunctionInfo(value)
+                        summary.fn=description
+                        enqueue(value,path,node.depth+1)
+                    elseif type(value)=="table" then
+                        summary.knownFields={}
+                        for _,key in ipairs({"sortie","Fire","pieces","fiche","modele"}) do
+                            local field=valueAt(value,key)
+                            if field~=nil then summary.knownFields[key]=typeof(field) end
+                            if key=="sortie" and type(field)=="function" and not dispatchPaths[field] then
+                                dispatchPaths[field]=path..".sortie";table.insert(dispatches,field)
+                                table.insert(report.dispatchCandidates,path..".sortie")
+                            elseif key=="Fire" then addRemote(field,path..".Fire")
+                            elseif key=="pieces" and type(field)=="table" and not mapDepths[value] then
+                                mapDepths[value]=node.depth;table.insert(maps,value)
+                            end
+                        end
+                    elseif typeof(value)=="Instance" then
+                        if value.Name=="Fire" then addRemote(value,path) end
+                        summary.class=value.ClassName
+                    end
+                    if node.depth==0 then table.insert(report.rootSlots,summary) end
+                end
+            end
+        end
+    end
+    local hitboxes=nil
+    local lowest=math.huge
+    for _,value in ipairs(maps)do
+        if mapDepths[value]<lowest then hitboxes=value;lowest=mapDepths[value]
+        elseif mapDepths[value]==lowest then hitboxes=nil end
+    end
+    report.hitboxMapFound=hitboxes~=nil
+    report.rayStatus=#rays==1 and "unique" or (#rays==0 and "not_found" or "ambiguous")
+    report.dispatchStatus=#dispatches==1 and "unique" or (#dispatches==0 and "not_found" or "ambiguous")
+    report.remoteStatus=#remotes==1 and "unique" or (#remotes==0 and "not_found" or "ambiguous")
+    probe.discovery=report
+    return #rays==1 and rays[1] or nil,hitboxes,
+        #dispatches==1 and dispatches[1] or nil,#remotes==1 and remotes[1] or nil
+end
 local function probeVector(v)
     if typeof(v)~="Vector3" then return false end
     return {x=v.X,y=v.Y,z=v.Z}
@@ -560,7 +680,7 @@ local function probeRecordDispatch(trace,...)
         referencePosition=probeVector(args[13])}
 end
 local function installDispatchObserver(dispatch,remote)
-    if type(dispatch)~="function" or typeof(remote)~="Instance" or not remote:IsA("RemoteEvent") then
+    if type(dispatch)~="function" or typeof(remote)~="Instance" or not (remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent")) then
         probe.dispatchStatus="Native dispatch observer unavailable"; return
     end
     local original
@@ -667,7 +787,7 @@ local function probeSnapshot()
         for key,value in pairs(trace) do if key~="targetCharacter" then copy[key]=value end end
         table.insert(traces,copy)
     end
-    return {status=probe.status,dispatchStatus=probe.dispatchStatus,errors=probe.errors,traces=traces,
+    return {status=probe.status,dispatchStatus=probe.dispatchStatus,discovery=probe.discovery,errors=probe.errors,traces=traces,
         healthObservation="Replicated health change; damage attribution is not established.",
         expectedNativeRays="Two or more per projectile; includes camera and muzzle collision checks."}
 end
@@ -716,7 +836,13 @@ local function weaponTransform(context,direction)
 end
 integrateWeapon=function()
     weapon.attempted=true
-    if weapon.fn then return true end
+    if weapon.fn then
+        if not probe.helper and not probe.dispatchHelper then
+            weaponState("Probe not ready; copy the verification report without firing")
+            return false
+        end
+        return true
+    end
     if type(weaponApi.gc)~="function" or type(weaponApi.constants)~="function"
         or type(weaponApi.hook)~="function" or type(weaponApi.upvalue)~="function" then
         weaponState("Missing getgc / getconstants / hookfunction / getupvalue")
@@ -754,10 +880,7 @@ integrateWeapon=function()
     if not found then weaponState("Weapon not found: equip a gun, then enable the shot control again"); return false end
     local verifiedState=weaponUpvalue(found,1)
     local verifiedCharacter=weaponUpvalue(found,2)
-    local raycastHelper=weaponUpvalue(found,7)
-    local hitboxState=weaponUpvalue(found,11)
-    local networkState=weaponUpvalue(found,16)
-    local remoteState=weaponUpvalue(found,17)
+    local raycastHelper,hitboxState,dispatchHelper,fireRemote=discoverProbe(found)
     local original
     local function replacement(context,direction,...)
         if original==nil then error("Weapon hook installed without original function") end
@@ -788,8 +911,12 @@ integrateWeapon=function()
     weapon.fn=found; weapon.original=original
     weapon.state=verifiedState; weapon.characterState=verifiedCharacter
     installProbe(raycastHelper,hitboxState)
-    installDispatchObserver(type(networkState)=="table" and networkState.sortie,
-        type(remoteState)=="table" and remoteState.Fire)
+    installDispatchObserver(dispatchHelper,fireRemote)
+    if not probe.helper and not probe.dispatchHelper then
+        cfg.magic=false;cfg.silent=false
+        for _,refresh in ipairs(refreshers)do refresh()end
+        notify("No native observer found. Copy Verification Report in Misc; firing is not needed.")
+    end
     weaponState("Hook installed; server impacts unverified")
     return true
 end
@@ -895,17 +1022,18 @@ action("Misc","Copy Verification Report",function()
     local humanoid=character and character:FindFirstChildOfClass("Humanoid")
     local root=character and character:FindFirstChild("HumanoidRootPart")
     local camera=workspace.CurrentCamera
-    local capabilityNames={"getgc","getconstants","hookfunction","getupvalue","writefile","readfile","setclipboard"}
+    local capabilityNames={"getgc","getconstants","hookfunction","getupvalue","getupvalues","writefile","readfile","setclipboard"}
     local capabilities={}
     local env=getfenv()
     for _,name in ipairs(capabilityNames) do capabilities[name]=type(env[name])=="function" end
     capabilities.getconstants=capabilities.getconstants or (debug and type(debug.getconstants)=="function") or false
     capabilities.getupvalue=capabilities.getupvalue or (debug and type(debug.getupvalue)=="function") or false
+    capabilities.getupvalues=capabilities.getupvalues or (debug and type(debug.getupvalues)=="function") or false
     local enabled={}
     for key,value in pairs(cfg) do if type(value)=="boolean" and value then table.insert(enabled,key) end end
     table.sort(enabled)
     local target=weapon.target
-    local report={version=10,testPreset="magic_probe",shotProbe=probeSnapshot(),placeId=game.PlaceId,placeVersion=game.PlaceVersion,
+    local report={version=11,testPreset="magic_probe_live_discovery",shotProbe=probeSnapshot(),placeId=game.PlaceId,placeVersion=game.PlaceVersion,
         universeId=game.GameId,expectedPlaceId=85144937817055,expectedUniverseId=10773075885,
         gameMatches=game.GameId==10773075885 or game.PlaceId==85144937817055,
         runtimeFailed=runtimeFailed,capabilities=capabilities,enabled=enabled,
@@ -1593,4 +1721,4 @@ end)
 
 selectTab("Combat")
 subtitle.Text="MAGIC PROBE / real camera ray"
-notify("MAGIC PROBE: equip a gun; test behind one wall within 250 studs. After firing, wait 2 seconds and copy the report in Misc.")
+notify("MAGIC PROBE: equip a gun. Live observer discovery runs first. If the test switches OFF, copy the report without firing.")
