@@ -29,7 +29,7 @@ local function label(y, height, value)
     o.Parent = panel
     return o
 end
-label(5, 28, "MAP + MODÈLES 3D — EXPORT PAR PIÈCES")
+label(5, 28, "MAP + MODÈLES VISIBLES + RÉFÉRENCES AUDIO — V2")
 local status = label(35, 85, "Initialisation…")
 local filename = "MAP_ARMES_3D_" .. tostring(game.PlaceId) .. "_" .. tostring(os.time()) .. ".json"
 label(120, 45, filename)
@@ -65,12 +65,14 @@ end
 local data = {
     format = "client-geometry-v1", placeId = game.PlaceId,
     streamingEnabled = workspace.StreamingEnabled,
-    map = {}, weapons = {}, captures = 0,
+    map = {}, weapons = {}, visualModels = {}, sounds = {}, animations = {}, captures = 0,
+    exporterVersion = 2,
     limitations = {
         "Only client-loaded BaseParts are captured; this is not a full place backup.",
         "Terrain voxels, CSG union geometry, scripts, joints and constraints are not exported.",
         "Meshes/textures are asset references, not embedded files; permissions may prevent loading.",
         "Moving objects may appear more than once across captures; overlapping models are possible.",
+        "Sound and animation entries are asset references, not downloaded media files.",
     },
     errors = {},
 }
@@ -137,7 +139,29 @@ local function capturePart(part, root)
     end
     return record
 end
-local mapIndex, weaponIndex = {}, {}
+local mapIndex, weaponIndex, visualIndex, visualPartIndex = {}, {}, {}, {}
+local soundIndex, animationIndex = {}, {}
+local storageServices = {ReplicatedStorage = true, StarterPack = true, StarterPlayer = true}
+local function clientVisualRoot(object)
+    local cursor = object
+    local highestModel
+    while cursor and cursor ~= game do
+        if cursor.Name == "GA_Visual" then return cursor end
+        if cursor:IsA("Tool") then return nil end
+        if cursor:IsA("Model") then highestModel = cursor end
+        if storageServices[cursor.ClassName] then return highestModel or object.Parent end
+        cursor = cursor.Parent
+    end
+end
+local function mediaAllowed(object)
+    local cursor = object
+    while cursor and cursor ~= game do
+        if cursor.ClassName == "CoreGui" or cursor.Name == "CorePackages"
+            or cursor.Name == "RobloxReplicatedStorage" then return false end
+        cursor = cursor.Parent
+    end
+    return true
+end
 local function fingerprint(record)
     local fields = {table.concat(record.path, "/"), record.className}
     for _, v in ipairs(record.cframe) do fields[#fields + 1] = string.format("%.4f", v) end
@@ -161,7 +185,7 @@ local function capture()
         local objects = workspace:GetDescendants()
         for i, object in ipairs(objects) do
             if not gui.Parent then error("Capture arrêtée : interface fermée") end
-            if object:IsA("BasePart") and not inCharacterOrTool(object) then
+            if object:IsA("BasePart") and not object:IsA("Terrain") and not inCharacterOrTool(object) then
                 local success, record = pcall(capturePart, object, workspace)
                 if success then
                     local key = fingerprint(record)
@@ -176,6 +200,41 @@ local function capture()
             end
         end
         for i, object in ipairs(game:GetDescendants()) do
+            if object:IsA("BasePart") and not object:IsA("Terrain") then
+                local visualRoot = clientVisualRoot(object)
+                if visualRoot then
+                    local key = visualRoot:GetFullName()
+                    local index = visualIndex[key]
+                    if not index then
+                        index = #data.visualModels + 1
+                        visualIndex[key] = index
+                        visualPartIndex[key] = {}
+                        data.visualModels[index] = {name = visualRoot.Name, path = key, parts = {}}
+                    end
+                    local success, record = pcall(capturePart, object, visualRoot)
+                    if success then
+                        local partKey = table.concat(record.path, "/")
+                        local model = data.visualModels[index]
+                        local partIndex = visualPartIndex[key][partKey]
+                        if not partIndex then
+                            partIndex = #model.parts + 1
+                            visualPartIndex[key][partKey] = partIndex
+                        end
+                        model.parts[partIndex] = record
+                    else problem(record) end
+                end
+            elseif object:IsA("Sound") and mediaAllowed(object) then
+                local key = object:GetFullName()
+                local index = soundIndex[key]
+                if not index then index = #data.sounds + 1; soundIndex[key] = index end
+                data.sounds[index] = {path = key, name = object.Name, soundId = object.SoundId,
+                    volume = object.Volume, playbackSpeed = object.PlaybackSpeed, looped = object.Looped}
+            elseif object:IsA("Animation") and mediaAllowed(object) then
+                local key = object:GetFullName()
+                local index = animationIndex[key]
+                if not index then index = #data.animations + 1; animationIndex[key] = index end
+                data.animations[index] = {path = key, animationId = object.AnimationId}
+            end
             if object:IsA("Tool") then
                 local weapon = {name = object.Name, path = object:GetFullName(), parts = {}}
                 for _, part in ipairs(object:GetDescendants()) do
@@ -189,14 +248,17 @@ local function capture()
                 if not index then index = #data.weapons + 1; weaponIndex[key] = index end
                 data.weapons[index] = weapon
             end
-            if i % 200 == 0 then task.wait() end
+            if i % 200 == 0 then
+                setStatus("Modèles visuels : " .. #data.visualModels .. "\nRéférences audio : " .. #data.sounds)
+                task.wait()
+            end
         end
         data.captures = data.captures + 1
         data.savedAt = os.time()
         setStatus("Écriture du fichier… " .. #data.map .. " pièces, " .. #data.weapons .. " objets Tool")
         task.wait()
         write(filename, Http:JSONEncode(data))
-        setStatus("FICHIER PRÊT À ENVOYER\n" .. #data.map .. " pièces de map, " .. #data.weapons .. " objets Tool.\nTerrain et zones non chargées exclus. Capture n° " .. data.captures)
+        setStatus("FICHIER PRÊT À ENVOYER\n" .. #data.map .. " pièces de map, " .. #data.visualModels .. " modèles visuels.\n" .. #data.sounds .. " références audio (pas de MP3). Capture n° " .. data.captures)
     end, function(message) return tostring(message) end)
     busy = false
     captureButton.Text = "AJOUTER LA ZONE CHARGÉE ET SAUVER"
