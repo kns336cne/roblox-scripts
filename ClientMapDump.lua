@@ -43,6 +43,9 @@ local report = {
     streamingEnabled = workspace.StreamingEnabled,
     limitations = "Client-visible objects only; server scripts and unloaded regions unavailable.",
     scripts = {},
+    animations = {},
+    weapons = {},
+    selection = "Workspace map, Tool objects, movement/weapon scripts selected by names and ancestry",
 }
 
 if type(write) ~= "function" or type(mkdir) ~= "function" then
@@ -55,9 +58,39 @@ local function checkpoint()
 end
 checkpoint()
 
--- Export scripts separately so a place serialization failure preserves them.
+local keywords = {"weapon", "gun", "firearm", "bullet", "reload", "recoil", "combat", "shoot",
+    "movement", "locomotion", "sprint", "crouch", "slide", "vault", "parkour", "jump",
+    "charactercontrol", "controlmodule", "cameramodule", "playermodule", "animate",
+    "startercharacterscripts", "starterplayerscripts", "arme", "deplacement"}
+local function relevant(object)
+    if object:FindFirstAncestorOfClass("Tool") then return true end
+    local path = string.lower(object:GetFullName())
+    for _, word in ipairs(keywords) do
+        if string.find(path, word, 1, true) then return true end
+    end
+    return false
+end
+local toolObjects = {}
+-- Gather assets already replicated to this client.
 for _, object in ipairs(game:GetDescendants()) do
-    if object:IsA("LocalScript") or object:IsA("ModuleScript") then
+    if object:IsA("Tool") then
+        table.insert(toolObjects, object)
+        table.insert(report.weapons, {path = object:GetFullName(), status = "pending"})
+    elseif object:IsA("Animation") and relevant(object) then
+        table.insert(report.animations, {path = object:GetFullName(), animationId = object.AnimationId})
+    end
+end
+local player = game:GetService("Players").LocalPlayer
+local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+if humanoid then
+    report.movement = {walkSpeed = humanoid.WalkSpeed, jumpPower = humanoid.JumpPower,
+        jumpHeight = humanoid.JumpHeight, useJumpPower = humanoid.UseJumpPower,
+        hipHeight = humanoid.HipHeight, rigType = humanoid.RigType.Name}
+end
+checkpoint()
+-- Export only matching client scripts; the map serializer skips script sources.
+for _, object in ipairs(game:GetDescendants()) do
+    if (object:IsA("LocalScript") or object:IsA("ModuleScript")) and relevant(object) then
         local entry = {path = object:GetFullName(), className = object.ClassName}
         table.insert(report.scripts, entry)
         if type(decode) == "function" then
@@ -88,6 +121,7 @@ if type(save) == "function" then
     -- Table options are used by USSI-compatible saveinstance implementations.
     -- Native executor implementations may use a different signature.
     local ok, err = pcall(save, {
+        Object = workspace,
         FilePath = root .. "/map",
         mode = "full",
         noscripts = true,
@@ -95,8 +129,22 @@ if type(save) == "function" then
     })
     report.mapStatus = ok and "serializer_returned_check_executor_files" or "serializer_failed"
     report.mapError = not ok and tostring(err) or nil
+    for index, object in ipairs(toolObjects) do
+        showDumpStatus("Export objet Tool : " .. tostring(index) .. "/" .. tostring(#toolObjects))
+        local filename = root .. "/weapon_" .. tostring(index)
+        local saved, saveError = pcall(save, {
+            Object = object, FilePath = filename, mode = "full",
+            noscripts = true, Decompile = false,
+        })
+        report.weapons[index].status = saved and "serializer_returned_check_executor_files" or "serializer_failed"
+        report.weapons[index].requestedFile = filename
+        report.weapons[index].error = not saved and tostring(saveError) or nil
+        checkpoint()
+        task.wait()
+    end
 else
     report.mapStatus = "saveinstance_unavailable"
+    for _, entry in ipairs(report.weapons) do entry.status = "saveinstance_unavailable" end
 end
 checkpoint()
 print("ClientDump: " .. root .. " | " .. report.mapStatus)
