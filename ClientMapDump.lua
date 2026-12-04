@@ -1,3 +1,34 @@
+-- Visible execution status, including failures during initialization.
+local dumpStatus
+local function showDumpStatus(message)
+    warn("ClientDump: " .. tostring(message))
+    if dumpStatus then dumpStatus.Text = "CLIENT DUMP\n" .. tostring(message) end
+end
+local uiOk, uiError = pcall(function()
+    local player = game:GetService("Players").LocalPlayer
+    assert(player, "LocalPlayer unavailable")
+    local parent = player:WaitForChild("PlayerGui", 10)
+    assert(parent, "PlayerGui unavailable")
+    local previous = parent:FindFirstChild("ClientDumpStatus")
+    if previous then previous:Destroy() end
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "ClientDumpStatus"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 10000
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0.9, 0, 0, 150)
+    label.Position = UDim2.new(0.05, 0, 0.1, 0)
+    label.BackgroundColor3 = Color3.fromRGB(25, 28, 35)
+    label.TextColor3 = Color3.new(1, 1, 1)
+    label.TextSize = 17
+    label.TextWrapped = true
+    label.Parent = gui
+    gui.Parent = parent
+    dumpStatus = label
+end)
+if not uiOk then warn("ClientDump UI: " .. tostring(uiError)) end
+showDumpStatus("Démarrage…")
+local function runDump()
 -- ClientMapDump.lua
 -- Uses only functions already supplied by the executor.
 local env = getgenv and getgenv() or _G
@@ -45,11 +76,13 @@ for _, object in ipairs(game:GetDescendants()) do
             entry.status = "decompile_unavailable"
         end
         checkpoint()
+        showDumpStatus("Scripts traités : " .. tostring(#report.scripts))
         task.wait()
     end
 end
 
 if type(save) == "function" then
+    showDumpStatus("Export de la map en cours…")
     report.mapStatus = "serializer_started"
     checkpoint()
     -- Table options are used by USSI-compatible saveinstance implementations.
@@ -68,3 +101,10 @@ end
 checkpoint()
 print("ClientDump: " .. root .. " | " .. report.mapStatus)
 warn("ClientDump: a returned serializer is not proof of a complete map. Read report.json.")
+
+showDumpStatus("Terminé : " .. root .. "\nMap : " .. report.mapStatus .. "\nConsulte report.json dans les fichiers de Delta.")
+end
+task.spawn(function()
+    local ok, err = xpcall(runDump, function(message) return tostring(message) end)
+    if not ok then showDumpStatus("ERREUR : " .. tostring(err)) end
+end)
