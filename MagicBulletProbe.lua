@@ -538,8 +538,18 @@ local function probeFunctionInfo(fn)
     for _,term in ipairs(terms) do if present[term] then table.insert(info.terms,term) end end
     return info,present
 end
+local function probeRayMatch(info,constants,rootSource)
+    if constants.Armor_ and constants.couvre and constants.lancerRayon then return "constants" end
+    if info.name=="rayonVisible" and info.line==868 and type(rootSource)=="string"
+        and info.source==rootSource then return "verified_debug_identity" end
+    return nil
+end
 local function discoverProbe(root)
-    local report={method="bounded live upvalue graph",functions={},rootSlots={},
+    probe.rayMatchMethod=nil
+    probe.generation=(probe.generation or 0)+1
+    local rootInfo=probeFunctionInfo(root)
+    local report={method="bounded live upvalue graph",generation=probe.generation,time=os.clock(),
+        rootSource=rootInfo.source,rayMatchMethods={},functions={},rootSlots={},
         rayCandidates={},dispatchCandidates={},remoteCandidates={},truncated=false,
         batchApi=type(weaponApi.upvalues)=="function"}
     local queue={{fn=root,path="projectile",depth=0}}
@@ -570,7 +580,9 @@ local function discoverProbe(root)
         local node=queue[index];index=index+1
         local info,constants=probeFunctionInfo(node.fn)
         info.path=node.path;info.depth=node.depth;table.insert(report.functions,info)
-        if constants.Armor_ and constants.couvre and constants.lancerRayon and not rayPaths[node.fn] then
+        local rayMatch=probeRayMatch(info,constants,report.rootSource)
+        if rayMatch and not rayPaths[node.fn] then
+            report.rayMatchMethods[node.path]=rayMatch
             rayPaths[node.fn]=node.path;table.insert(rays,node.fn)
             table.insert(report.rayCandidates,node.path)
         end
@@ -595,7 +607,7 @@ local function discoverProbe(root)
                         local description=probeFunctionInfo(value)
                         summary.fn=description
                         enqueue(value,path,node.depth+1)
-                    elseif type(value)=="table" then
+                    elseif type(value)=="table" and typeof(value)~="Instance" then
                         summary.knownFields={}
                         for _,key in ipairs({"sortie","Fire","pieces","fiche","modele"}) do
                             local field=valueAt(value,key)
@@ -611,6 +623,13 @@ local function discoverProbe(root)
                     elseif typeof(value)=="Instance" then
                         if value.Name=="Fire" then addRemote(value,path) end
                         summary.class=value.ClassName
+                        if value:IsA("Folder") then
+                            local ok,child=pcall(function()return value:FindFirstChild("Fire")end)
+                            if ok and child then
+                                summary.fireChildClass=child.ClassName
+                                addRemote(child,path..".Fire")
+                            end
+                        end
                     end
                     if node.depth==0 then table.insert(report.rootSlots,summary) end
                 end
@@ -701,14 +720,10 @@ end
 local function installProbe(helper,hitboxes)
     if probe.helper then return end
     if type(helper)~="function" then probe.status="Native raycast helper unavailable"; return end
-    local ok,constants=pcall(weaponApi.constants,helper)
-    local found={}
-    if ok and type(constants)=="table" then
-        for _,value in pairs(constants) do if type(value)=="string" then found[value]=true end end
-    end
-    if not (found.Armor_ and found.couvre and found.lancerRayon) then
-        probe.status="Native helper signature mismatch"; return
-    end
+    local info,constants=probeFunctionInfo(helper)
+    local match=probeRayMatch(info,constants,probe.discovery and probe.discovery.rootSource)
+    if not match then probe.status="Native helper signature mismatch"; return end
+    probe.rayMatchMethod=match
     local original
     local function replacement(origin,direction,...)
         local scope=not stopped and probe.scopes[coroutine.running() or weapon]
@@ -735,7 +750,28 @@ local function restoreProbe()
         if not ok then probeFailure(err) end
     end
     probe.helper=nil;probe.original=nil;probe.hitboxes=nil
+    for _,item in ipairs(probe.pending)do item.trace.sampleStatus="probe_reset" end
     table.clear(probe.scopes);table.clear(probe.pending)
+end
+local function probeAttributes(object)
+    local result={present=object~=nil}
+    if not object then return result end
+    for _,key in ipairs({"InSafeZone","PvPSafe","GarageSafe","EnEssai","EnTuto","Downed",
+        "InFarmZone","CibleEssai","Downable","SansKO"})do
+        local ok,value=pcall(function()return object:GetAttribute(key)end)
+        if ok and type(value)=="boolean" then result[key]=value end
+    end
+    local ok,owner=pcall(function()return object:GetAttribute("TutoOwner")end)
+    if ok and owner~=nil then
+        result.tutorialOwnerPresent=true;result.tutorialOwnerMatchesLocal=owner==me.UserId
+    end
+    return result
+end
+local function probeProtections(character,humanoid)
+    local player=character and Players:GetPlayerFromCharacter(character)
+    return {shooterCharacter=probeAttributes(me.Character),shooterPlayer=probeAttributes(me),
+        targetCharacter=probeAttributes(character),targetPlayer=probeAttributes(player),
+        targetSeated=humanoid~=nil and humanoid.SeatPart~=nil}
 end
 local function beginProbe(context,copy,direction)
     probe.sequence=probe.sequence+1
@@ -743,7 +779,9 @@ local function beginProbe(context,copy,direction)
     local character=target and target.character
     local humanoid=character and character:FindFirstChildOfClass("Humanoid")
     local fire=weapon.state and weapon.state.fiche and weapon.state.fiche.Fire
-    local trace={id=probe.sequence,time=os.clock(),
+    local trace={id=probe.sequence,time=os.clock(),generation=probe.generation,
+        observers={rays=probe.status,dispatch=probe.dispatchStatus},
+        clientProtectionAttributes=probeProtections(character,humanoid),
         variant=cfg.magicVariant==2 and "relocated_camera" or "preserved_camera",
         target=target and target.label or false,targetCharacter=character,
         targetDistance=target and target.distance or false,
@@ -787,8 +825,9 @@ local function probeSnapshot()
         for key,value in pairs(trace) do if key~="targetCharacter" then copy[key]=value end end
         table.insert(traces,copy)
     end
-    return {status=probe.status,dispatchStatus=probe.dispatchStatus,discovery=probe.discovery,errors=probe.errors,traces=traces,
-        healthObservation="Replicated health change; damage attribution is not established.",
+    return {status=probe.status,dispatchStatus=probe.dispatchStatus,generation=probe.generation,
+        installations=probe.installations,discovery=probe.discovery,errors=probe.errors,traces=traces,
+        healthObservation="Observed client Humanoid.Health; server authority and damage attribution are not established.",
         expectedNativeRays="Two or more per projectile; includes camera and muzzle collision checks."}
 end
 local function weaponTransform(context,direction)
@@ -912,6 +951,11 @@ integrateWeapon=function()
     weapon.state=verifiedState; weapon.characterState=verifiedCharacter
     installProbe(raycastHelper,hitboxState)
     installDispatchObserver(dispatchHelper,fireRemote)
+    probe.installations=probe.installations or {}
+    table.insert(probe.installations,{generation=probe.generation,time=os.clock(),rayStatus=probe.status,
+        dispatchStatus=probe.dispatchStatus,rayMatchMethod=probe.rayMatchMethod,
+        fireClass=fireRemote and fireRemote.ClassName or false})
+    if #probe.installations>4 then table.remove(probe.installations,1)end
     if not probe.helper and not probe.dispatchHelper then
         cfg.magic=false;cfg.silent=false
         for _,refresh in ipairs(refreshers)do refresh()end
@@ -1033,7 +1077,7 @@ action("Misc","Copy Verification Report",function()
     for key,value in pairs(cfg) do if type(value)=="boolean" and value then table.insert(enabled,key) end end
     table.sort(enabled)
     local target=weapon.target
-    local report={version=11,testPreset="magic_probe_live_discovery",shotProbe=probeSnapshot(),placeId=game.PlaceId,placeVersion=game.PlaceVersion,
+    local report={version=12,testPreset="magic_probe_live_discovery",shotProbe=probeSnapshot(),placeId=game.PlaceId,placeVersion=game.PlaceVersion,
         universeId=game.GameId,expectedPlaceId=85144937817055,expectedUniverseId=10773075885,
         gameMatches=game.GameId==10773075885 or game.PlaceId==85144937817055,
         runtimeFailed=runtimeFailed,capabilities=capabilities,enabled=enabled,
