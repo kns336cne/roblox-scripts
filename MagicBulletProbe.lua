@@ -681,6 +681,7 @@ local function probeRecordRay(trace,origin,direction,hit)
     end
     table.insert(trace.rays,ray)
     if ray.targetHit then trace.targetHitObserved=true end
+    trace.lastTargetPosition=ray.targetHit and hit.Position or nil
 end
 local function probeRecordDispatch(trace,...)
     local args=table.pack(...)
@@ -739,7 +740,47 @@ local function installProbe(helper,hitboxes)
     probe.helper=helper; probe.original=original; probe.hitboxes=hitboxes
     probe.status="Observing native raycast results"
 end
+local function installOcclusionCorrection(root)
+    local candidates={}
+    for slot=1,32 do
+        local value=weaponUpvalue(root,slot)
+        if type(value)=="table" then
+            local ok,fn=pcall(function()return value.Bloque end)
+            if ok and type(fn)=="function" then candidates[fn]=true end
+        end
+    end
+    local candidate,count=nil,0
+    for fn in pairs(candidates)do candidate=fn;count=count+1 end
+    probe.occlusionStatus=count==0 and "not_found" or "ambiguous"
+    if count~=1 then return end
+    local original
+    local function replacement(character,position,...)
+        local results=table.pack(original(character,position,...))
+        local scope=not stopped and probe.scopes[coroutine.running() or weapon]
+        if scope and scope.magicCorrection and character==me.Character
+            and typeof(position)=="Vector3" and scope.lastTargetPosition
+            and (position-scope.lastTargetPosition).Magnitude<.05 then
+            scope.occlusion={observed=true,blocked=results[1]~=nil and results[1]~=false,
+                corrected=false,position=probeVector(position)}
+            if results[1] then
+                scope.occlusion.obstaclePosition=probeVector(results[1].Position)
+                scope.occlusion.corrected=true
+                results[1]=nil
+            end
+        end
+        return table.unpack(results,1,results.n)
+    end
+    local ok,result=pcall(weaponApi.hook,candidate,replacement)
+    if not ok or type(result)~="function" then probe.occlusionStatus="hook_failed";return end
+    original=result;probe.occlusionHelper=candidate;probe.occlusionOriginal=original
+    probe.occlusionStatus="scoped_correction_installed"
+end
 local function restoreProbe()
+    if probe.occlusionHelper and probe.occlusionOriginal then
+        local ok,err=pcall(weaponApi.hook,probe.occlusionHelper,probe.occlusionOriginal)
+        if not ok then probeFailure(err) end
+    end
+    probe.occlusionHelper=nil;probe.occlusionOriginal=nil
     if probe.dispatchHelper and probe.dispatchOriginal then
         local ok,err=pcall(weaponApi.hook,probe.dispatchHelper,probe.dispatchOriginal)
         if not ok then probeFailure(err) end
@@ -779,7 +820,7 @@ local function beginProbe(context,copy,direction)
     local character=target and target.character
     local humanoid=character and character:FindFirstChildOfClass("Humanoid")
     local fire=weapon.state and weapon.state.fiche and weapon.state.fiche.Fire
-    local trace={id=probe.sequence,time=os.clock(),generation=probe.generation,
+    local trace={magicCorrection=cfg.magic,id=probe.sequence,time=os.clock(),generation=probe.generation,
         observers={rays=probe.status,dispatch=probe.dispatchStatus},
         clientProtectionAttributes=probeProtections(character,humanoid),
         variant=cfg.magicVariant==2 and "relocated_camera" or "preserved_camera",
@@ -822,11 +863,11 @@ local function probeSnapshot()
     local traces={}
     for _,trace in ipairs(probe.traces) do
         local copy={}
-        for key,value in pairs(trace) do if key~="targetCharacter" then copy[key]=value end end
+        for key,value in pairs(trace) do if key~="targetCharacter" and key~="lastTargetPosition" then copy[key]=value end end
         table.insert(traces,copy)
     end
     return {status=probe.status,dispatchStatus=probe.dispatchStatus,generation=probe.generation,
-        installations=probe.installations,discovery=probe.discovery,errors=probe.errors,traces=traces,
+        occlusionStatus=probe.occlusionStatus,installations=probe.installations,discovery=probe.discovery,errors=probe.errors,traces=traces,
         healthObservation="Observed client Humanoid.Health; server authority and damage attribution are not established.",
         expectedNativeRays="Two or more per projectile; includes camera and muzzle collision checks."}
 end
@@ -920,6 +961,7 @@ integrateWeapon=function()
     local verifiedState=weaponUpvalue(found,1)
     local verifiedCharacter=weaponUpvalue(found,2)
     local raycastHelper,hitboxState,dispatchHelper,fireRemote=discoverProbe(found)
+    installOcclusionCorrection(found)
     local original
     local function replacement(context,direction,...)
         if original==nil then error("Weapon hook installed without original function") end
@@ -1077,7 +1119,7 @@ action("Misc","Copy Verification Report",function()
     for key,value in pairs(cfg) do if type(value)=="boolean" and value then table.insert(enabled,key) end end
     table.sort(enabled)
     local target=weapon.target
-    local report={version=12,testPreset="magic_probe_live_discovery",shotProbe=probeSnapshot(),placeId=game.PlaceId,placeVersion=game.PlaceVersion,
+    local report={version=13,testPreset="magic_probe_live_discovery",shotProbe=probeSnapshot(),placeId=game.PlaceId,placeVersion=game.PlaceVersion,
         universeId=game.GameId,expectedPlaceId=85144937817055,expectedUniverseId=10773075885,
         gameMatches=game.GameId==10773075885 or game.PlaceId==85144937817055,
         runtimeFailed=runtimeFailed,capabilities=capabilities,enabled=enabled,
