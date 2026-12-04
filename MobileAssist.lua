@@ -659,6 +659,115 @@ end
 table.insert(refreshers,refreshDiagnosticVisibility)
 refreshDiagnosticVisibility()
 
+-- TEMPORARY BYTECODE EXPORT: explicit user action; results stay on this device.
+do
+    local busy=false
+    local statusText="Press CHECK EXPORT SUPPORT. Results will appear here."
+    local statusRow=row("Misc",178)
+    statusRow.LayoutOrder=-40
+    local statusLabel=text(statusRow,statusText,UDim2.fromOffset(12,10),UDim2.new(1,-24,1,-20),14)
+    statusLabel.TextYAlignment=Enum.TextYAlignment.Top
+    local function show(message)
+        statusText=message
+        if not stopped then statusLabel.Text=message end
+    end
+    local function supportReport()
+        return "CLIENT BYTECODE EXPORT\n\ngetscriptbytecode: "
+            ..(type(getscriptbytecode)=="function" and "available" or "MISSING")
+            .."\nwritefile: "..(type(writefile)=="function" and "available" or "MISSING")
+            .."\nreadfile: "..(type(readfile)=="function" and "available" or "not available")
+            .."\nclipboard: "..(type(setclipboard)=="function" and "available" or "not available")
+    end
+    local check=action("Misc","CHECK EXPORT SUPPORT",function()
+        if busy then return end
+        show(supportReport())
+    end)
+    check.LayoutOrder=-50
+    local export=action("Misc","EXPORT WEAPON BYTECODE (TEMP)",function()
+        if busy then show("An export is already running. Please wait."); return end
+        if type(getscriptbytecode)~="function" or type(writefile)~="function" then
+            show(supportReport().."\n\nExport cannot run: the required functions are missing.")
+            return
+        end
+        busy=true
+        show("Starting export...\nThe script does not upload data automatically.")
+        task.spawn(function()
+            -- Yield once so the running status can render before an executor API call.
+            task.wait()
+            local ok,err=xpcall(function()
+                local playerScripts=me:FindFirstChild("PlayerScripts")
+                local weapons=game:GetService("ReplicatedStorage"):FindFirstChild("Weapons")
+                local targets={
+                    {name="ArmesClient",object=playerScripts and playerScripts:FindFirstChild("ArmesClient")},
+                    {name="WeaponData",object=weapons and weapons:FindFirstChild("WeaponData")},
+                    {name="Config",object=weapons and weapons:FindFirstChild("Config")},
+                    {name="AideVisee",object=weapons and weapons:FindFirstChild("AideVisee")},
+                }
+                local manifest={format="mobileassist-client-bytecode",version=1,entries={}}
+                local lines={"CLIENT BYTECODE EXPORT"}
+                local savedCount=0
+                for _,target in ipairs(targets) do
+                    if stopped then return end
+                    show(table.concat(lines,"\n").."\nReading "..target.name.."...")
+                    task.wait()
+                    local entry={name=target.name,status="not-found"}
+                    if target.object then
+                        entry.path=target.object:GetFullName()
+                        local read,bytes=pcall(getscriptbytecode,target.object)
+                        if not read then
+                            entry.status="read-failed"; entry.error=tostring(bytes)
+                        elseif type(bytes)~="string" or #bytes==0 then
+                            entry.status="no-bytecode"
+                        elseif #bytes>2097152 then
+                            entry.status="size-limit"; entry.bytes=#bytes
+                        else
+                            entry.bytes=#bytes; entry.firstByte=string.byte(bytes,1)
+                            local filename="client_"..target.name..".bin"
+                            local written,writeError=pcall(writefile,filename,bytes)
+                            if written then
+                                entry.file=filename; entry.status="saved-unverified"
+                                if type(readfile)=="function" then
+                                    local verified,content=pcall(readfile,filename)
+                                    entry.status=(verified and content==bytes) and "saved-verified" or "write-verification-failed"
+                                end
+                                if entry.status~="write-verification-failed" then savedCount=savedCount+1 end
+                            else
+                                entry.status="save-failed"; entry.error=tostring(writeError)
+                            end
+                        end
+                    end
+                    table.insert(manifest.entries,entry)
+                    table.insert(lines,target.name..": "..entry.status
+                        ..(entry.bytes and (" ("..entry.bytes.." bytes)") or ""))
+                    if entry.error then table.insert(lines,"  "..entry.error) end
+                end
+                if stopped then return end
+                local manifestOk,manifestError=pcall(function()
+                    writefile("client_bytecode_manifest.json",Http:JSONEncode(manifest))
+                end)
+                table.insert(lines,manifestOk and "Manifest: client_bytecode_manifest.json"
+                    or ("Manifest failed: "..tostring(manifestError)))
+                table.insert(lines,savedCount>0 and "Attach the .bin files and manifest in the chat."
+                    or "No usable files saved. Copy this status and send it in the chat.")
+                show(table.concat(lines,"\n"))
+                notify(savedCount>0 and "Bytecode export finished. Check the Misc status panel."
+                    or "Bytecode export failed. Check the Misc status panel.")
+            end,debug.traceback)
+            busy=false
+            if not ok and not stopped then show("EXPORT ERROR\n"..tostring(err)) end
+        end)
+    end,accent)
+    export.LayoutOrder=-30
+    local copy=action("Misc","COPY EXPORT STATUS",function()
+        if type(setclipboard)~="function" then
+            show(statusText.."\nClipboard unavailable. Send a screenshot of this panel."); return
+        end
+        local ok,err=pcall(setclipboard,statusText)
+        if ok then notify("Export status copied.") else show(statusText.."\nCopy failed: "..tostring(err)) end
+    end)
+    copy.LayoutOrder=-20
+end
+-- END TEMPORARY BYTECODE EXPORT.
 selectTab("Visual")
 local function layout(viewport)
     local inset=Vector2.new(0,0)
