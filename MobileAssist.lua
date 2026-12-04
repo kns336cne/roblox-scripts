@@ -1,4 +1,5 @@
--- MobileAssistV4.lua
+-- MobileAssistV5.lua
+-- Roblox Luau: compact responsive UI; targeting caches are reused between frames.
 -- Client-only controls. No weapon remotes or server-side rewards are modified.
 local Players = game:GetService("Players")
 local Run = game:GetService("RunService")
@@ -21,6 +22,7 @@ local defaults = {
     sticky=true, lockGrace=150, priority=1, showTarget=true,
     prediction=false, leadMs=100,
     targetMode=1, manual=false, floatingAim=true, profile=3,
+    uiSize=1, showHelp=false, showDiagnostics=false,
     showAllies=false, allyColor=3, espTextSize=14, lineWidth=2,
     espTransparency=72, performance=true, visualFps=20,
     speed=false, walkSpeed=50, noclip=false, fly=false, flySpeed=60,
@@ -39,6 +41,7 @@ local limits = {
     lockGrace={0,500}, priority={1,3}, leadMs={0,300},
     targetMode={1,3}, profile={1,3}, allyColor={1,6},
     espTextSize={12,24}, lineWidth={1,4}, espTransparency={0,100}, visualFps={10,60},
+    uiSize={1,3},
 }
 local palette = {
     {"Rose",Color3.fromRGB(255,45,145)},
@@ -48,10 +51,10 @@ local palette = {
     {"Violet",Color3.fromRGB(180,100,255)},
     {"Blanc",Color3.fromRGB(240,240,250)},
 }
-local accent=palette[1][2]
-local activeFill=Color3.fromRGB(145,18,80)
-local white=Color3.fromRGB(240,232,241)
-local muted=Color3.fromRGB(175,160,178)
+local accent=Color3.fromRGB(236,94,153)
+local activeFill=Color3.fromRGB(68,33,51)
+local white=Color3.fromRGB(236,240,246)
+local muted=Color3.fromRGB(158,167,184)
 local connections, refreshers, records = {}, {}, {}
 local restores = {}
 local ignored={}
@@ -135,18 +138,16 @@ corner(fov,10000)
 local fovStroke=make("UIStroke",{Color=accent,Thickness=1},fov)
 local window=make("Frame",{
     Size=UDim2.fromOffset(900,540),AnchorPoint=Vector2.new(.5,.5),
-    Position=UDim2.fromScale(.5,.5),BackgroundColor3=Color3.fromRGB(17,9,22),
+    Position=UDim2.fromScale(.5,.5),BackgroundColor3=Color3.fromRGB(17,19,25),
     BorderSizePixel=0,Active=true,ZIndex=20,
 },gui)
-corner(window,14)
-make("UIStroke",{Color=accent,Thickness=2},window)
-make("UIGradient",{
-    Color=ColorSequence.new(Color3.fromRGB(88,10,57),Color3.fromRGB(15,8,24)),
-    Rotation=35,
-},window)
+corner(window,12)
+make("UIStroke",{Color=Color3.fromRGB(53,58,72),Thickness=1},window)
 local uiWidth,uiHeight=900,540
 local safeTop=84
 local lastViewport=nil
+local lastUiSize=nil
+local tabAccents={}
 local navigation=nil
 local diagnosticBox=nil
 local toast=nil
@@ -186,14 +187,14 @@ local function text(parent,label,pos,size,fontSize,color)
     return make("TextLabel",{
         Text=translate(label),Position=pos,Size=size,BackgroundTransparency=1,TextWrapped=true,
         TextColor3=color or white,Font=Enum.Font.Gotham,
-        TextSize=fontSize or 16,TextXAlignment=Enum.TextXAlignment.Left,
+        TextSize=fontSize or 14,TextXAlignment=Enum.TextXAlignment.Left,
     },parent)
 end
-local title=text(window,"MOBILE ASSIST V4",UDim2.fromOffset(18,8),
-    UDim2.fromOffset(650,30),21)
+local title=text(window,"ASSIST",UDim2.fromOffset(18,8),
+    UDim2.fromOffset(240,26),18)
 title.Font=Enum.Font.GothamBold
-local subtitle=text(window,"JOUEUR : "..me.DisplayName,UDim2.fromOffset(18,39),
-    UDim2.fromOffset(650,20),12,muted)
+local subtitle=text(window,"V5  /  "..me.DisplayName,UDim2.fromOffset(18,34),
+    UDim2.fromOffset(240,18),12,muted)
 local status=text(window,"Effets et contrôles locaux",UDim2.fromOffset(190,508),
     UDim2.fromOffset(690,24),12,muted)
 local function updateDiagnostics()
@@ -212,10 +213,10 @@ reportError=function(err)
 end
 local function button(parent,label,pos,size,color)
     local b=make("TextButton",{
-        Text=translate(label),Position=pos,Size=size,BackgroundColor3=color==accent and activeFill or color or Color3.fromRGB(38,25,42),
-        TextColor3=white,Font=Enum.Font.GothamBold,TextSize=15,TextWrapped=true,BorderSizePixel=0,
+        Text=translate(label),Position=pos,Size=size,BackgroundColor3=color==accent and activeFill or color or Color3.fromRGB(31,35,45),
+        TextColor3=white,Font=Enum.Font.GothamMedium,TextSize=13,TextWrapped=true,BorderSizePixel=0,
     },parent)
-    corner(b,8)
+    corner(b,6)
     return b
 end
 local minimize=button(window,"-",UDim2.fromOffset(804,14),UDim2.fromOffset(34,30))
@@ -250,7 +251,7 @@ on(yes.Activated,function()
     if fn then fn() end
 end)
 local pages, nav={},{}
-local tabNames={Visual="Visuels",Combat="Visée",Farms="PNJ",Player="Déplacement",Skin="Apparence",Misc="Réglages"}
+local tabNames={Visual="Visuels",Combat="Visée",Farms="PNJ",Player="Joueur",Skin="Style",Misc="Options"}
 local tabOrder={"Visual","Combat","Farms","Player","Skin","Misc"}
 local currentTab="Visual"
 navigation=make("ScrollingFrame",{Position=UDim2.fromOffset(12,80),Size=UDim2.fromOffset(160,400),
@@ -258,14 +259,20 @@ navigation=make("ScrollingFrame",{Position=UDim2.fromOffset(12,80),Size=UDim2.fr
     ScrollBarImageColor3=accent},window)
 local function selectTab(name)
     currentTab=name
+    subtitle.Text=tabNames[name].."  /  "..me.DisplayName
     for key,page in pairs(pages) do
         page.Visible=key==name
-        nav[key].BackgroundColor3=key==name and activeFill or Color3.fromRGB(35,23,39)
+        nav[key].BackgroundColor3=key==name and Color3.fromRGB(34,38,49) or Color3.fromRGB(22,25,33)
+        nav[key].TextColor3=key==name and white or muted
+        if tabAccents[key] then tabAccents[key].Visible=key==name end
     end
 end
 for i,name in ipairs(tabOrder) do
     local b=button(navigation,tabNames[name],UDim2.fromOffset(14,80+(i-1)*65),UDim2.fromOffset(156,54))
     nav[name]=b
+    b.TextSize=12
+    tabAccents[name]=make("Frame",{Position=UDim2.new(.18,0,1,-2),Size=UDim2.new(.64,0,0,2),
+        BorderSizePixel=0,BackgroundColor3=accent,Visible=false},b)
     local page=make("ScrollingFrame",{
         Position=UDim2.fromOffset(188,80),Size=UDim2.fromOffset(694,420),
         BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=4,
@@ -273,7 +280,7 @@ for i,name in ipairs(tabOrder) do
         CanvasSize=UDim2.new(),ScrollingDirection=Enum.ScrollingDirection.Y,
         Visible=false,
     },window)
-    make("UIListLayout",{Padding=UDim.new(0,8),SortOrder=Enum.SortOrder.LayoutOrder},page)
+    make("UIListLayout",{Padding=UDim.new(0,5),SortOrder=Enum.SortOrder.LayoutOrder},page)
     make("UIPadding",{PaddingRight=UDim.new(0,8),PaddingBottom=UDim.new(0,10)},page)
     pages[name]=page
     on(b.Activated,function() selectTab(name) end)
@@ -281,16 +288,18 @@ end
 local function row(tab,height)
     local page=pages[tab]
     local r=make("Frame",{
-        Size=UDim2.new(1,0,0,height or 58),BorderSizePixel=0,
-        BackgroundColor3=Color3.fromRGB(30,21,34),LayoutOrder=#page:GetChildren(),
+        Size=UDim2.new(1,0,0,height or 44),BorderSizePixel=0,
+        BackgroundColor3=Color3.fromRGB(24,27,35),LayoutOrder=#page:GetChildren(),
     },page)
-    corner(r,9)
+    corner(r,7)
     return r
 end
 local function note(tab,message)
-    local r=row(tab,96)
-    local label=text(r,message,UDim2.fromOffset(12,5),UDim2.new(1,-24,1,-10),14,muted)
+    local r=row(tab,78)
+    local label=text(r,message,UDim2.fromOffset(12,5),UDim2.new(1,-24,1,-10),12,muted)
     label.TextWrapped=true
+    local function refresh() r.Visible=cfg.showHelp end
+    table.insert(refreshers,refresh); refresh()
 end
 local function registerKey(tab,key)
     tabKeys[tab]=tabKeys[tab] or {}; tabKeys[tab][key]=true
@@ -298,36 +307,40 @@ end
 local function toggle(tab,label,key)
     registerKey(tab,key)
     local r=row(tab)
-    text(r,label,UDim2.fromOffset(14,0),UDim2.new(1,-126,1,0))
-    local b=button(r,"",UDim2.new(1,-110,0,7),UDim2.fromOffset(98,44))
+    text(r,label,UDim2.fromOffset(12,0),UDim2.new(1,-118,1,0))
+    local b=button(r,"",UDim2.new(1,-100,0,6),UDim2.fromOffset(90,32))
     local function refresh()
         b.Text=cfg[key] and "Activé" or "Désactivé"
-        b.BackgroundColor3=cfg[key] and activeFill or Color3.fromRGB(48,36,51)
+        b.BackgroundColor3=cfg[key] and activeFill or Color3.fromRGB(34,38,49)
+        b.TextColor3=cfg[key] and Color3.fromRGB(255,172,209) or muted
     end
     table.insert(refreshers,refresh)
     refresh()
-    on(b.Activated,function() cfg[key]=not cfg[key]; markCustom(); refresh() end)
+    on(b.Activated,function()
+        cfg[key]=not cfg[key]; markCustom()
+        for _,update in ipairs(refreshers) do update() end
+    end)
 end
 local activeSlider=nil
 local function slider(tab,label,key,minimum,maximum)
     registerKey(tab,key)
-    local r=row(tab,100)
-    local labelObject=text(r,"",UDim2.fromOffset(14,4),UDim2.new(1,-28,0,30),15)
+    local r=row(tab,70)
+    local labelObject=text(r,"",UDim2.fromOffset(12,2),UDim2.new(1,-24,0,26),13)
     local track=make("Frame",{
-        Position=UDim2.fromOffset(70,67),Size=UDim2.new(1,-140,0,7),
-        BackgroundColor3=Color3.fromRGB(51,37,55),BorderSizePixel=0,
+        Position=UDim2.fromOffset(57,48),Size=UDim2.new(1,-114,0,4),
+        BackgroundColor3=Color3.fromRGB(46,51,65),BorderSizePixel=0,
     },r)
     corner(track,6)
     local fill=make("Frame",{Size=UDim2.fromScale(0,1),BackgroundColor3=accent,BorderSizePixel=0},track)
     corner(fill,6)
     local knob=make("Frame",{
-        AnchorPoint=Vector2.new(.5,.5),Size=UDim2.fromOffset(17,17),
+        AnchorPoint=Vector2.new(.5,.5),Size=UDim2.fromOffset(12,12),
         Position=UDim2.fromScale(0,.5),BackgroundColor3=white,BorderSizePixel=0,
     },track)
     corner(knob,12)
     local hit=make("TextButton",{
-        Text="",BackgroundTransparency=1,Position=UDim2.fromOffset(62,45),
-        Size=UDim2.new(1,-124,0,48),
+        Text="",BackgroundTransparency=1,Position=UDim2.fromOffset(50,29),
+        Size=UDim2.new(1,-100,0,38),
     },r)
     local function refresh()
         local ratio=(cfg[key]-minimum)/(maximum-minimum)
@@ -343,8 +356,8 @@ local function slider(tab,label,key,minimum,maximum)
         markCustom()
         refresh()
     end
-    local minus=button(r,"−",UDim2.fromOffset(12,45),UDim2.fromOffset(44,44))
-    local plus=button(r,"+",UDim2.new(1,-56,0,45),UDim2.fromOffset(44,44))
+    local minus=button(r,"−",UDim2.fromOffset(10,30),UDim2.fromOffset(36,36))
+    local plus=button(r,"+",UDim2.new(1,-46,0,30),UDim2.fromOffset(36,36))
     local step=math.max(1,math.floor((maximum-minimum)/100))
     on(minus.Activated,function() cfg[key]=math.clamp(cfg[key]-step,minimum,maximum); markCustom(); refresh() end)
     on(plus.Activated,function() cfg[key]=math.clamp(cfg[key]+step,minimum,maximum); markCustom(); refresh() end)
@@ -363,15 +376,15 @@ end
 local function choice(tab,label,key,options)
     registerKey(tab,key)
     local r=row(tab)
-    text(r,label,UDim2.fromOffset(14,0),UDim2.new(1,-172,1,0))
-    local b=button(r,"",UDim2.new(1,-158,0,7),UDim2.fromOffset(146,44),accent)
+    text(r,label,UDim2.fromOffset(12,0),UDim2.new(1,-152,1,0))
+    local b=button(r,"",UDim2.new(1,-138,0,6),UDim2.fromOffset(128,32),accent)
     local function refresh() b.Text=options[cfg[key]] end
     table.insert(refreshers,refresh)
     refresh()
     on(b.Activated,function() cfg[key]=cfg[key]%#options+1; markCustom(); refresh() end)
 end
 local function action(tab,label,callback,color)
-    local r=row(tab,58)
+    local r=row(tab,42)
     local b=button(r,label,UDim2.fromOffset(0,0),UDim2.fromScale(1,1),color)
     on(b.Activated,function()
         if label=="SUPPRIMER CONFIG FICHIER" then
@@ -380,6 +393,7 @@ local function action(tab,label,callback,color)
             confirm("Réinitialiser tous les réglages ?",callback)
         else callback() end
     end)
+    return r
 end
 toggle("Visual","ESP Enabled","esp")
 for _,entry in ipairs({
@@ -508,8 +522,8 @@ toggle("Misc","Mode performances","performance")
 slider("Misc","Fréquence des visuels (Hz)","visualFps",10,60)
 note("Misc","Le mode performances limite les visuels. La visée reste mise à jour à chaque image.")
 local profileRow=row("Misc")
-text(profileRow,"Profil de réglages",UDim2.fromOffset(12,0),UDim2.new(1,-172,1,0))
-local profileButton=button(profileRow,"Personnalisé",UDim2.new(1,-158,0,7),UDim2.fromOffset(146,44),accent)
+text(profileRow,"Profil de réglages",UDim2.fromOffset(12,0),UDim2.new(1,-152,1,0))
+local profileButton=button(profileRow,"Personnalisé",UDim2.new(1,-138,0,6),UDim2.fromOffset(128,32),accent)
 local profileNames={"Visuels","Visée fluide","Personnalisé"}
 profileRefresh=function() profileButton.Text=profileNames[cfg.profile] end
 table.insert(refreshers,profileRefresh)
@@ -577,15 +591,17 @@ for _,tab in ipairs(tabOrder) do
         end)
     end)
 end
-note("Misc","Diagnostic : messages et erreurs de cette session. Le bouton Copier dépend du presse-papiers disponible.")
+choice("Misc","Taille du menu","uiSize",{"Compact","Standard","Large"})
+toggle("Misc","Afficher l’aide détaillée","showHelp")
+toggle("Misc","Afficher le diagnostic","showDiagnostics")
 local diagnosticRow=row("Misc",210)
 diagnosticBox=make("TextBox",{Position=UDim2.fromOffset(8,8),Size=UDim2.new(1,-16,1,-16),
     BackgroundColor3=Color3.fromRGB(18,16,22),TextColor3=white,TextSize=14,
     Font=Enum.Font.Code,Text="Aucune erreur enregistrée.",ClearTextOnFocus=false,
     TextEditable=false,MultiLine=true,TextWrapped=true,
     TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top},diagnosticRow)
-action("Misc","Copier le diagnostic",function()
-    local export="MobileAssist V4\n"..table.concat(diagnostics,"\n\n")
+local copyDiagnostic=action("Misc","Copier le diagnostic",function()
+    local export="MobileAssist V5\n"..table.concat(diagnostics,"\n\n")
     if type(setclipboard)=="function" then
         local ok,err=pcall(function() setclipboard(export) end)
         notify(ok and "Diagnostic copié." or ("Copie impossible : "..tostring(err)))
@@ -595,18 +611,32 @@ action("Misc","Copier le diagnostic",function()
         status.Text="Sélectionne le texte du diagnostic puis copie-le."
     end
 end)
-action("Misc","Effacer le diagnostic",function() table.clear(diagnostics); updateDiagnostics() end)
-action("Misc","Reprendre après une erreur",function()
+local clearDiagnostic=action("Misc","Effacer le diagnostic",function() table.clear(diagnostics); updateDiagnostics() end)
+local resumeDiagnostic=action("Misc","Reprendre après une erreur",function()
     runtimeFailed=false; notify("Reprise demandée. Les fonctions restent désactivées.")
 end)
+local function refreshDiagnosticVisibility()
+    diagnosticRow.Visible=cfg.showDiagnostics
+    copyDiagnostic.Visible=cfg.showDiagnostics
+    clearDiagnostic.Visible=cfg.showDiagnostics
+    resumeDiagnostic.Visible=cfg.showDiagnostics
+end
+table.insert(refreshers,refreshDiagnosticVisibility)
+refreshDiagnosticVisibility()
 selectTab("Visual")
 local function layout(viewport)
     local inset=Vector2.new(0,0)
     local ok,result=pcall(function() return GuiService:GetGuiInset() end)
     if ok then inset=result end
     safeTop=math.max(80,inset.Y+12)
-    uiWidth=math.max(240,math.min(960,viewport.X-24))
-    uiHeight=math.max(160,math.min(620,viewport.Y-safeTop-16))
+    -- Resize the container, not the font: the default occupies a small part of a landscape display.
+    local sizes={{520,350},{620,420},{740,480}}
+    local preference=sizes[cfg.uiSize]
+    local portrait=viewport.X<viewport.Y
+    local preferredWidth=portrait and (350+(cfg.uiSize-1)*20) or preference[1]
+    local preferredHeight=portrait and (460+(cfg.uiSize-1)*60) or preference[2]
+    uiWidth=math.max(240,math.min(preferredWidth,viewport.X-24))
+    uiHeight=math.max(160,math.min(preferredHeight,viewport.Y-safeTop-16))
     window.Size=UDim2.fromOffset(uiWidth,uiHeight)
     local x=window.Position.X.Scale*viewport.X+window.Position.X.Offset
     local y=window.Position.Y.Scale*viewport.Y+window.Position.Y.Offset
@@ -614,29 +644,31 @@ local function layout(viewport)
     local minY,maxY=safeTop+uiHeight/2,viewport.Y-uiHeight/2-12
     window.Position=UDim2.fromOffset(math.clamp(x,minX,math.max(minX,maxX)),
         math.clamp(y,minY,math.max(minY,maxY)))
-    title.Size=UDim2.fromOffset(uiWidth-126,32)
-    title.TextSize=uiWidth<500 and 17 or 21
-    subtitle.Size=UDim2.fromOffset(uiWidth-40,25)
-    minimize.Position=UDim2.new(1,-96,0,10); minimize.Size=UDim2.fromOffset(40,40)
-    close.Position=UDim2.new(1,-48,0,10); close.Size=UDim2.fromOffset(40,40)
-    local portrait=uiWidth<700
-    navigation.Position=UDim2.fromOffset(12,76)
-    navigation.Size=portrait and UDim2.fromOffset(uiWidth-24,54) or UDim2.fromOffset(158,uiHeight-124)
-    navigation.ScrollingDirection=portrait and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y
-    navigation.CanvasSize=portrait and UDim2.fromOffset(6*132,0) or UDim2.fromOffset(0,6*62)
+    title.Size=UDim2.fromOffset(uiWidth-116,26); title.TextSize=18
+    subtitle.Size=UDim2.fromOffset(uiWidth-40,18)
+    subtitle.TextWrapped=false; subtitle.TextTruncate=Enum.TextTruncate.AtEnd
+    minimize.Position=UDim2.new(1,-84,0,10); minimize.Size=UDim2.fromOffset(32,32)
+    close.Position=UDim2.new(1,-44,0,10); close.Size=UDim2.fromOffset(32,32)
+    navigation.Position=UDim2.fromOffset(12,62)
+    navigation.Size=UDim2.fromOffset(uiWidth-24,34)
+    navigation.ScrollingDirection=Enum.ScrollingDirection.X
+    navigation.CanvasSize=UDim2.new()
+    navigation.ScrollBarThickness=0
+    local tabWidth=(uiWidth-24)/6
     for i,tab in ipairs(tabOrder) do
-        nav[tab].Position=portrait and UDim2.fromOffset((i-1)*132,0) or UDim2.fromOffset(0,(i-1)*62)
-        nav[tab].Size=UDim2.fromOffset(portrait and 124 or 150,50)
-        pages[tab].Position=UDim2.fromOffset(portrait and 12 or 182,portrait and 140 or 76)
-        pages[tab].Size=UDim2.fromOffset(portrait and uiWidth-24 or uiWidth-196,
-            math.max(30,uiHeight-(portrait and 190 or 126)))
+        nav[tab].Position=UDim2.fromOffset((i-1)*tabWidth,0)
+        nav[tab].Size=UDim2.fromOffset(tabWidth-2,32)
+        pages[tab].Position=UDim2.fromOffset(12,104)
+        pages[tab].Size=UDim2.fromOffset(uiWidth-24,math.max(30,uiHeight-140))
     end
-    status.Position=UDim2.fromOffset(14,uiHeight-46)
-    status.Size=UDim2.fromOffset(uiWidth-28,38); status.TextSize=14
+    status.Position=UDim2.fromOffset(14,uiHeight-30)
+    status.Size=UDim2.fromOffset(uiWidth-28,22); status.TextSize=12
+    status.TextWrapped=false; status.TextTruncate=Enum.TextTruncate.AtEnd
     reopen.Position=UDim2.fromOffset(12,safeTop)
     floating.Position=UDim2.new(1,-156,0,safeTop)
     if targetStatus then targetStatus.Position=UDim2.new(.5,0,0,safeTop+54) end
     lastViewport=viewport
+    lastUiSize=cfg.uiSize
 end
 
 local up,down=false,false
@@ -742,38 +774,58 @@ end
 local function rainbow(enabled,index,now)
     return enabled and Color3.fromHSV((now*cfg.rainbowSpeed/40)%1,1,1) or palette[index][2]
 end
+local visibilityParams=RaycastParams.new()
+visibilityParams.FilterType=Enum.RaycastFilterType.Exclude
+visibilityParams.IgnoreWater=true
+local visibilityExclusions={}
+local visibilityCharacter=false
 local function visible(camera,character,part)
     if not cfg.wallCheck then return true end
-    local params=RaycastParams.new()
-    params.FilterType=Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances=me.Character and {me.Character} or {}
-    params.IgnoreWater=true
+    if visibilityCharacter~=me.Character then
+        visibilityCharacter=me.Character
+        visibilityExclusions[1]=me.Character
+        visibilityParams.FilterDescendantsInstances=visibilityExclusions
+    end
     local origin=camera.CFrame.Position
-    local hit=workspace:Raycast(origin,part.Position-origin,params)
+    local hit=workspace:Raycast(origin,part.Position-origin,visibilityParams)
     return not hit or hit.Instance:IsDescendantOf(character)
 end
-local function aimPart(character,camera,center)
+local bodyPartCache={}
+local function aimPart(character,camera,center,now)
     if cfg.aimPart==1 then return character:FindFirstChild("Head") end
     if cfg.aimPart==2 then
         return character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso")
             or character:FindFirstChild("HumanoidRootPart")
     end
+    local cached=bodyPartCache[character]
+    if not cached then cached={parts={},refreshAt=0}; bodyPartCache[character]=cached end
+    if now>=cached.refreshAt then
+        table.clear(cached.parts)
+        for _,part in ipairs(character:GetChildren()) do
+            if part:IsA("BasePart") and part.Name~="HumanoidRootPart" then
+                table.insert(cached.parts,part)
+            end
+        end
+        cached.refreshAt=now+1
+    end
     local best,result=math.huge,nil
-    for _,part in ipairs(character:GetChildren()) do
-        if part:IsA("BasePart") and part.Name~="HumanoidRootPart" then
+    for _,part in ipairs(cached.parts) do
+        if part.Parent==character then
             local p,onScreen=camera:WorldToViewportPoint(part.Position)
             if onScreen then
-                local distance=(Vector2.new(p.X,p.Y)-center).Magnitude
+                local dx,dy=p.X-center.X,p.Y-center.Y
+                local distance=dx*dx+dy*dy
                 if distance<best then best=distance; result=part end
             end
         end
     end
     return result
 end
+local cornerSigns={-1,1}
 local function bounds(character,camera)
     local cf,size=character:GetBoundingBox()
     local minX,minY,maxX,maxY=math.huge,math.huge,-math.huge,-math.huge
-    for _,x in ipairs({-1,1}) do for _,y in ipairs({-1,1}) do for _,z in ipairs({-1,1}) do
+    for _,x in ipairs(cornerSigns) do for _,y in ipairs(cornerSigns) do for _,z in ipairs(cornerSigns) do
         local world=cf:PointToWorldSpace(Vector3.new(size.X*x/2,size.Y*y/2,size.Z*z/2))
         local p=camera:WorldToViewportPoint(world)
         if p.Z<=.1 then return nil end
@@ -799,7 +851,9 @@ local function drawRecord(r,humanoid,camera,distance,now)
     local boxColor=r.ally and palette[cfg.allyColor][2] or rainbow(cfg.rainbowBox,cfg.boxColor,now)
     r.box.Position=UDim2.fromOffset(x,y); r.box.Size=UDim2.fromOffset(x2-x,y2-y)
     r.box.Visible=cfg.box; r.stroke.Color=boxColor
-    local pieces={}
+    r.pieces=r.pieces or {}
+    local pieces=r.pieces
+    table.clear(pieces)
     if cfg.name then table.insert(pieces,r.displayName) end
     if cfg.distance then table.insert(pieces,tostring(math.floor(distance)).." studs") end
     if cfg.healthText then table.insert(pieces,string.format("HP %d / %d",math.ceil(humanoid.Health),math.ceil(humanoid.MaxHealth))) end
@@ -1005,14 +1059,55 @@ targetStatus.TextStrokeTransparency=.2
 local lockedCharacter=nil
 local lostAt=nil
 local visualElapsed=0
+-- Reuse target records and membership maps; only new characters allocate cache entries.
+local candidates,aliveTargets,targetCache,knownCharacters={},{},{},{}
+local playerCache=Players:GetPlayers()
+local aimContext={}
+local nextPrune=0
+local lastFloatingAim=nil
+on(Players.PlayerAdded,function(other)
+    for _,cached in ipairs(playerCache) do if cached==other then return end end
+    table.insert(playerCache,other)
+end)
+on(Players.PlayerRemoving,function(other)
+    for i=#playerCache,1,-1 do if playerCache[i]==other then table.remove(playerCache,i) end end
+    local character=knownCharacters[other]
+    if character then targetCache[character]=nil; bodyPartCache[character]=nil end
+    knownCharacters[other]=nil
+end)
+local function consider(character,humanoid,label,ctx)
+    local part=aimPart(character,ctx.camera,ctx.center,ctx.now)
+    if not part or not part:IsA("BasePart") then return end
+    local distance=(part.Position-ctx.rangeOrigin).Magnitude
+    if distance>cfg.aimDistance then return end
+    aliveTargets[character]=true
+    local p,onScreen=ctx.camera:WorldToViewportPoint(part.Position)
+    local dx,dy=p.X-ctx.center.X,p.Y-ctx.center.Y
+    local separation=math.sqrt(dx*dx+dy*dy)
+    if not onScreen or (cfg.useFov and separation>cfg.fov)
+        or not visible(ctx.camera,character,part) then return end
+    local score=separation
+    if cfg.priority==2 then score=distance end
+    if cfg.priority==3 then score=humanoid.Health end
+    local candidate=targetCache[character]
+    if not candidate then candidate={character=character}; targetCache[character]=candidate end
+    candidate.part=part; candidate.label=label; candidate.distance=distance
+    candidate.separation=separation; candidate.score=score; candidate.px=p.X; candidate.py=p.Y
+    candidates[character]=candidate
+    local best=ctx.best
+    if not best or score<best.score or (score==best.score and separation<best.separation) then ctx.best=candidate end
+end
 local function frame(dt)
     local camera=workspace.CurrentCamera
     if not camera then return end
     local viewport=camera.ViewportSize
-    if not lastViewport or viewport~=lastViewport then layout(viewport) end
+    if not lastViewport or viewport~=lastViewport or lastUiSize~=cfg.uiSize then layout(viewport) end
     floating.Visible=cfg.floatingAim and not window.Visible
-    floating.Text=cfg.aim and "Visée : activée" or "Visée : arrêt"
-    floating.BackgroundColor3=cfg.aim and activeFill or Color3.fromRGB(38,25,42)
+    if lastFloatingAim~=cfg.aim then
+        floating.Text=cfg.aim and "Visée : activée" or "Visée : arrêt"
+        floating.BackgroundColor3=cfg.aim and activeFill or Color3.fromRGB(31,35,45)
+        lastFloatingAim=cfg.aim
+    end
     if toast and os.clock()>toastUntil then toast.Visible=false end
     if runtimeFailed then return end
     visualElapsed=visualElapsed+dt
@@ -1026,31 +1121,22 @@ local function frame(dt)
     local origin=camera.CFrame.Position
     local root=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
     local rangeOrigin=root and root.Position or origin
-    local candidates,aliveTargets={},{}
-    local best=nil
-    local function consider(character,humanoid,label)
-        local part=aimPart(character,camera,center)
-        if not part or not part:IsA("BasePart") then return end
-        local distance=(part.Position-rangeOrigin).Magnitude
-        if distance>cfg.aimDistance then return end
-        aliveTargets[character]=true
-        local p,onScreen=camera:WorldToViewportPoint(part.Position)
-        local separation=(Vector2.new(p.X,p.Y)-center).Magnitude
-        if not onScreen or (cfg.useFov and separation>cfg.fov)
-            or not visible(camera,character,part) then return end
-        local score=separation
-        if cfg.priority==2 then score=distance end
-        if cfg.priority==3 then score=humanoid.Health end
-        local candidate={character=character,part=part,label=label,distance=distance,
-            separation=separation,score=score,point=Vector2.new(p.X,p.Y)}
-        candidates[character]=candidate
-        if not best or score<best.score or (score==best.score and separation<best.separation) then
-            best=candidate
-        end
+    table.clear(candidates); table.clear(aliveTargets)
+    aimContext.camera=camera; aimContext.center=center; aimContext.rangeOrigin=rangeOrigin
+    aimContext.now=now; aimContext.best=nil
+    if now>=nextPrune then
+        for character in pairs(targetCache) do if not character.Parent then targetCache[character]=nil end end
+        for character in pairs(bodyPartCache) do if not character.Parent then bodyPartCache[character]=nil end end
+        nextPrune=now+2
     end
-    for _,other in ipairs(Players:GetPlayers()) do
+    for _,other in ipairs(playerCache) do
         if other~=me then
             local character=other.Character
+            local previousCharacter=knownCharacters[other]
+            if character~=previousCharacter then
+                if previousCharacter then targetCache[previousCharacter]=nil; bodyPartCache[previousCharacter]=nil end
+                knownCharacters[other]=character
+            end
             local humanoid=character and character:FindFirstChildOfClass("Humanoid")
             local otherRoot=character and character:FindFirstChild("HumanoidRootPart")
             if humanoid and humanoid.Health>0 and otherRoot then
@@ -1066,7 +1152,7 @@ local function frame(dt)
                 end
                 if cfg.aim and cfg.targetMode~=2 and validEnemy(other)
                     and (not cfg.manual or manualTargetId==other.UserId) then
-                    consider(character,humanoid,other.DisplayName)
+                    consider(character,humanoid,other.DisplayName,aimContext)
                 end
             elseif records[other] then eraseRecord(other) end
         end
@@ -1078,11 +1164,11 @@ local function frame(dt)
             local character=humanoid.Parent
             if character and humanoid.Health>0
                 and not Players:GetPlayerFromCharacter(character) then
-                consider(character,humanoid,"PNJ : "..character.Name)
+                consider(character,humanoid,character.Name,aimContext)
             end
         end
     end
-    local selected=best
+    local selected=aimContext.best
     local holding=false
     if not cfg.aim and not npcEnabled then
         lockedCharacter=nil; lostAt=nil; selected=nil
@@ -1100,7 +1186,7 @@ local function frame(dt)
     targetMarker.Visible=selected~=nil and cfg.showTarget
     targetStatus.Visible=cfg.showTarget and (cfg.aim or npcEnabled)
     if selected then
-        targetMarker.Position=UDim2.fromOffset(selected.point.X,selected.point.Y)
+        targetMarker.Position=UDim2.fromOffset(selected.px,selected.py)
         local partName=selected.part.Name=="Head" and "Tête" or
             ((selected.part.Name=="UpperTorso" or selected.part.Name=="Torso") and "Torse" or selected.part.Name)
         targetStatus.Text=string.format("Cible : %s | %s | %d studs",selected.label,
@@ -1121,14 +1207,18 @@ local function frame(dt)
     end
     updateCharacter(dt,camera)
 end
+local frameDelta=0
+local function protectedFrame() frame(frameDelta) end
 Run:BindToRenderStep(renderName,Enum.RenderPriority.Camera.Value+1,function(dt)
     if stopped then return end
-    local ok,err=xpcall(function() frame(dt) end,debug.traceback)
+    frameDelta=dt
+    local ok,err=xpcall(protectedFrame,debug.traceback)
     if not ok then
         runtimeFailed=true
         cfg.aim=false; cfg.lockNpc=false; cfg.fly=false; cfg.vehicleFly=false
         cfg.speed=false; cfg.noclip=false; cfg.invisible=false; cfg.void=false; cfg.rainbowOutfit=false
         cfg.hideAccessories=false; cfg.zone=false; cfg.esp=false
+        cfg.showDiagnostics=true
         stopFlight(); restoreEverything(); refreshAll()
         upButton.Visible=false; downButton.Visible=false; targetMarker.Visible=false; targetStatus.Visible=false
         for _,r in pairs(records) do r.frame.Visible=false; r.highlight.Enabled=false end
