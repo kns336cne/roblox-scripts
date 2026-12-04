@@ -663,9 +663,14 @@ refreshDiagnosticVisibility()
 do
     local busy=false
     local statusText="Press CHECK EXPORT SUPPORT. Results will appear here."
-    local statusRow=row("Misc",178)
+    local statusRow=row("Misc",210)
     statusRow.LayoutOrder=-40
-    local statusLabel=text(statusRow,statusText,UDim2.fromOffset(12,10),UDim2.new(1,-24,1,-20),14)
+    local statusScroll=make("ScrollingFrame",{Position=UDim2.fromOffset(0,0),Size=UDim2.fromScale(1,1),
+        BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=3,
+        AutomaticCanvasSize=Enum.AutomaticSize.Y,CanvasSize=UDim2.new(),
+        ScrollingDirection=Enum.ScrollingDirection.Y},statusRow)
+    local statusLabel=text(statusScroll,statusText,UDim2.fromOffset(12,10),UDim2.new(1,-28,0,0),14)
+    statusLabel.AutomaticSize=Enum.AutomaticSize.Y
     statusLabel.TextYAlignment=Enum.TextYAlignment.Top
     local function show(message)
         statusText=message
@@ -758,6 +763,116 @@ do
         end)
     end,accent)
     export.LayoutOrder=-30
+    -- Store-only ZIP + Base64 keep binary bytes intact without an upload service.
+    local function zipAndEncode(files)
+        local function le16(n) return string.char(n%256,math.floor(n/256)%256) end
+        local function le32(n)
+            return string.char(n%256,math.floor(n/256)%256,math.floor(n/65536)%256,math.floor(n/16777216)%256)
+        end
+        local crcTable={}
+        for i=0,255 do
+            local value=i
+            for _=1,8 do
+                value=value%2==1 and bit32.bxor(bit32.rshift(value,1),3988292384) or bit32.rshift(value,1)
+            end
+            crcTable[i]=value
+        end
+        local function crc32(data)
+            local value=4294967295
+            for i=1,#data do
+                value=bit32.bxor(bit32.rshift(value,8),crcTable[bit32.bxor(value,string.byte(data,i))%256])
+                if i%32768==0 then
+                    if stopped then error("Export cancelled.") end
+                    task.wait()
+                end
+            end
+            return bit32.bxor(value,4294967295)
+        end
+        local localParts,centralParts={},{}
+        local offset=0
+        for i,file in ipairs(files) do
+            local name,data=file.name,file.data
+            local checksum=crc32(data)
+            local header="PK\003\004"..le16(20)..le16(0)..le16(0)..le16(0)..le16(33)
+                ..le32(checksum)..le32(#data)..le32(#data)..le16(#name)..le16(0)..name
+            localParts[i]=header..data
+            centralParts[i]="PK\001\002"..le16(20)..le16(20)..le16(0)..le16(0)..le16(0)..le16(33)
+                ..le32(checksum)..le32(#data)..le32(#data)..le16(#name)..le16(0)..le16(0)
+                ..le16(0)..le16(0)..le32(0)..le32(offset)..name
+            offset=offset+#header+#data
+        end
+        local central=table.concat(centralParts)
+        local archive=table.concat(localParts)..central.."PK\005\006"..le16(0)..le16(0)
+            ..le16(#files)..le16(#files)..le32(#central)..le32(offset)..le16(0)
+        local alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        local codes={}
+        for i=1,64 do codes[i]=string.byte(alphabet,i) end
+        local encoded={}
+        for i=1,#archive,3 do
+            local a,b,c=string.byte(archive,i,i+2)
+            local hasB,hasC=b~=nil,c~=nil
+            b=b or 0; c=c or 0
+            local packed=a*65536+b*256+c
+            encoded[#encoded+1]=string.char(
+                codes[math.floor(packed/262144)%64+1],codes[math.floor(packed/4096)%64+1],
+                hasB and codes[math.floor(packed/64)%64+1] or 61,hasC and codes[packed%64+1] or 61)
+            if i%24576==1 then
+                if stopped then error("Export cancelled.") end
+                task.wait()
+            end
+        end
+        return table.concat(encoded)
+    end
+    local copyZip=action("Misc","COPY ZIP FOR IPHONE",function()
+        if busy then show("An export is already running. Please wait."); return end
+        if type(readfile)~="function" or type(setclipboard)~="function" or type(bit32)~="table" then
+            show("ZIP export requires readfile, clipboard and bit32 support."); return
+        end
+        busy=true
+        show("Preparing ZIP for the iPhone clipboard...")
+        task.spawn(function()
+            task.wait()
+            local ok,err=xpcall(function()
+                local names={"client_ArmesClient.bin","client_WeaponData.bin","client_Config.bin","client_AideVisee.bin"}
+                local manifestText=readfile("client_bytecode_manifest.json")
+                local manifest=Http:JSONDecode(manifestText)
+                if type(manifest)~="table" or manifest.format~="mobileassist-client-bytecode" or type(manifest.entries)~="table" then
+                    error("Valid export manifest missing. Run EXPORT WEAPON BYTECODE again.")
+                end
+                local expected={}
+                for _,entry in ipairs(manifest.entries) do
+                    if type(entry)=="table" and type(entry.file)=="string" and type(entry.bytes)=="number"
+                        and entry.bytes>0 and (entry.status=="saved-verified" or entry.status=="saved-unverified") then
+                        expected[entry.file]=entry.bytes
+                    end
+                end
+                local files,total,binaries={},0,0
+                for _,name in ipairs(names) do
+                    local read,data=pcall(readfile,name)
+                    if expected[name] and read and type(data)=="string" and #data>0 and #data==expected[name] then
+                        total=total+#data
+                        if total>1048576 then error("Archive exceeds the 1 MB clipboard export limit.") end
+                        files[#files+1]={name=name,data=data}
+                        binaries=binaries+1
+                    end
+                end
+                if binaries==0 then error("No bytecode files found. Run EXPORT WEAPON BYTECODE first.") end
+                if total+#manifestText>1048576 then error("Archive exceeds the 1 MB clipboard export limit.") end
+                files[#files+1]={name="client_bytecode_manifest.json",data=manifestText}
+                local encoded=zipAndEncode(files)
+                if stopped then return end
+                setclipboard(encoded)
+                show("ZIP COPIED: "..binaries.." bytecode file(s), "..#files.." total file(s).\n\n"
+                    .."Open your iPhone shortcut:\nGet Clipboard > Base64 Decode > Set Name: ClientExport.zip > Save File.\n\n"
+                    .."Enable Ask Where to Save. Then attach ClientExport.zip in the chat.\n"
+                    .."Do not copy other text before running the shortcut.")
+                notify("ZIP copied as Base64. Open your iPhone shortcut to save it.")
+            end,debug.traceback)
+            busy=false
+            if not ok and not stopped then show("ZIP EXPORT ERROR\n"..tostring(err)) end
+        end)
+    end,accent)
+    copyZip.LayoutOrder=-25
     local copy=action("Misc","COPY EXPORT STATUS",function()
         if type(setclipboard)~="function" then
             show(statusText.."\nClipboard unavailable. Send a screenshot of this panel."); return
