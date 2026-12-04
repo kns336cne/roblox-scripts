@@ -1,5 +1,7 @@
 -- Visible execution status, including failures during initialization.
 local dumpStatus
+local dumpPathBox
+local outputPath = ""
 local function showDumpStatus(message)
     warn("ClientDump: " .. tostring(message))
     if dumpStatus then dumpStatus.Text = "CLIENT DUMP\n" .. tostring(message) end
@@ -16,7 +18,7 @@ local uiOk, uiError = pcall(function()
     gui.ResetOnSpawn = false
     gui.DisplayOrder = 10000
     local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(0.9, 0, 0, 150)
+    label.Size = UDim2.new(0.9, 0, 0, 140)
     label.Position = UDim2.new(0.05, 0, 0.1, 0)
     label.BackgroundColor3 = Color3.fromRGB(25, 28, 35)
     label.TextColor3 = Color3.new(1, 1, 1)
@@ -25,6 +27,36 @@ local uiOk, uiError = pcall(function()
     label.Parent = gui
     gui.Parent = parent
     dumpStatus = label
+    local pathBox = Instance.new("TextBox")
+    pathBox.Size = UDim2.new(0.9, 0, 0, 60)
+    pathBox.Position = UDim2.new(0.05, 0, 0.1, 145)
+    pathBox.BackgroundColor3 = Color3.fromRGB(35, 40, 50)
+    pathBox.TextColor3 = Color3.new(1, 1, 1)
+    pathBox.TextSize = 14
+    pathBox.TextWrapped = true
+    pathBox.ClearTextOnFocus = false
+    pathBox.TextEditable = false
+    pathBox.Text = "Le chemin du fichier apparaîtra ici."
+    pathBox.Parent = gui
+    dumpPathBox = pathBox
+    local copy = Instance.new("TextButton")
+    copy.Size = UDim2.new(0.9, 0, 0, 48)
+    copy.Position = UDim2.new(0.05, 0, 0.1, 210)
+    copy.BackgroundColor3 = Color3.fromRGB(40, 100, 175)
+    copy.TextColor3 = Color3.new(1, 1, 1)
+    copy.TextSize = 17
+    copy.Text = "COPIER LE CHEMIN"
+    copy.Parent = gui
+    copy.Activated:Connect(function()
+        local clipboard = (getgenv and getgenv() or _G).setclipboard or setclipboard
+        if outputPath == "" then return end
+        if type(clipboard) == "function" then
+            local ok = pcall(clipboard, outputPath)
+            copy.Text = ok and "CHEMIN COPIÉ" or "Copie impossible : lis le chemin ci-dessus"
+        else
+            copy.Text = "Lis le chemin dans le champ ci-dessus"
+        end
+    end)
 end)
 if not uiOk then warn("ClientDump UI: " .. tostring(uiError)) end
 showDumpStatus("Démarrage…")
@@ -52,9 +84,56 @@ if type(write) ~= "function" or type(mkdir) ~= "function" then
     error("ClientDump: writefile/makefolder unavailable in this executor.")
 end
 mkdir(root)
-mkdir(root .. "/scripts")
+local bundlePath = "DUMP_A_ENVOYER_" .. tostring(game.PlaceId) .. "_" .. tostring(os.time()) .. ".json"
+outputPath = bundlePath
+if dumpPathBox then dumpPathBox.Text = bundlePath end
+local read = env.readfile or readfile
+local list = env.listfiles or listfiles
+-- Repackage the most recent previous export before doing another decompilation.
+if type(read) == "function" and type(list) == "function" then
+    local listed, paths = pcall(list, "")
+    if listed and type(paths) == "table" then
+        local candidates = {}
+        for _, path in ipairs(paths) do
+            local normalized = tostring(path):gsub("\\", "/"):gsub("/+$", "")
+            if normalized:match("ClientDump_" .. tostring(game.PlaceId) .. "_%d+$") then
+                table.insert(candidates, normalized)
+            end
+        end
+        table.sort(candidates, function(a, b) return a > b end)
+        for _, folder in ipairs(candidates) do
+            local ok, previous = pcall(function() return Http:JSONDecode(read(folder .. "/report.json")) end)
+            if ok and type(previous) == "table" and type(previous.scripts) == "table" then
+                local recovered = 0
+                for index, entry in ipairs(previous.scripts) do
+                    if type(entry.file) == "string" and entry.file:match("^scripts/%d+%.luau$") then
+                        local loaded, source = pcall(read, folder .. "/" .. entry.file)
+                        if loaded and type(source) == "string" then
+                            entry.source = source
+                            recovered = recovered + 1
+                        else
+                            entry.bundleError = tostring(source)
+                        end
+                    end
+                    if index % 25 == 0 then
+                        showDumpStatus("Regroupement : " .. tostring(index) .. "/" .. tostring(#previous.scripts))
+                        task.wait()
+                    end
+                end
+                if recovered > 0 then
+                    previous.bundleFormat = 1
+                    previous.recoveredSources = recovered
+                    previous.originalFolder = folder
+                    write(bundlePath, Http:JSONEncode(previous))
+                    showDumpStatus("PRÊT À ENVOYER\n" .. tostring(recovered) .. " scripts regroupés.\nCherche le fichier affiché ci-dessous dans les fichiers de Delta, puis joins-le ici.\nMap : " .. tostring(previous.mapStatus))
+                    return
+                end
+            end
+        end
+    end
+end
 local function checkpoint()
-    write(root .. "/report.json", Http:JSONEncode(report))
+    write(bundlePath, Http:JSONEncode(report))
 end
 checkpoint()
 
@@ -96,11 +175,8 @@ for _, object in ipairs(game:GetDescendants()) do
         if type(decode) == "function" then
             local ok, source = pcall(decode, object)
             if ok and type(source) == "string" and #source > 0 then
-                local name = string.format("scripts/%05d.luau", #report.scripts)
-                local saved, err = pcall(write, root .. "/" .. name, source)
-                entry.status = saved and "output_written_unverified" or "write_failed"
-                entry.file = saved and name or nil
-                entry.error = not saved and tostring(err) or nil
+                entry.source = source
+                entry.status = "source_collected_unverified"
             else
                 entry.status = "decompile_failed"
                 entry.error = tostring(source)
@@ -108,7 +184,7 @@ for _, object in ipairs(game:GetDescendants()) do
         else
             entry.status = "decompile_unavailable"
         end
-        checkpoint()
+        if #report.scripts % 25 == 0 then checkpoint() end
         showDumpStatus("Scripts traités : " .. tostring(#report.scripts))
         task.wait()
     end
@@ -148,9 +224,9 @@ else
 end
 checkpoint()
 print("ClientDump: " .. root .. " | " .. report.mapStatus)
-warn("ClientDump: a returned serializer is not proof of a complete map. Read report.json.")
+warn("ClientDump: a returned serializer is not proof of a complete map. Read the JSON bundle.")
 
-showDumpStatus("Terminé : " .. root .. "\nMap : " .. report.mapStatus .. "\nConsulte report.json dans les fichiers de Delta.")
+showDumpStatus("PRÊT À ENVOYER\n" .. tostring(#report.scripts) .. " scripts traités.\nCherche le fichier affiché ci-dessous dans les fichiers de Delta, puis joins-le ici.\nMap : " .. report.mapStatus)
 end
 task.spawn(function()
     local ok, err = xpcall(runDump, function(message) return tostring(message) end)
